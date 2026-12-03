@@ -1,0 +1,52 @@
+# Example: NFC "cartridges". Each NFC tag plays one movie; removing the tag closes the player.
+# Adapt the two sensor entities to your reader (here an ESPHome PN532 reader that exposes
+# "cartridge present" and "cartridge id"), the TV entity and the movie list.
+# Movies come from the optional Cartucho media server (server/cartucho_server.py).
+alias: Cartridge plays a movie
+mode: restart
+variables:
+  server: http://192.168.1.10:8099
+  tv: media_player.living_room_tv
+  movies:
+    "53-79-6F-D0-60-00-01": "Perfect Days (2023)"
+    "53-83-6F-D0-60-00-01": "Jurassic Park (1993)"
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.cartridge_present
+    to: "on"
+    id: inserted
+  - trigger: state
+    entity_id: binary_sensor.cartridge_present
+    from: "on"
+    to: "off"
+    id: removed
+actions:
+  - if:
+      - condition: trigger
+        id: removed
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ is_state(tv, 'on') and state_attr(tv, 'source') == 'Cartucho' }}"
+        then:
+          - action: webostv.command
+            target:
+              entity_id: "{{ tv }}"
+            data:
+              command: system.launcher/launch
+              payload:
+                id: com.jpfaraco.cartucho
+                params:
+                  action: stop
+      - stop: Cartridge removed
+  - wait_template: "{{ states('sensor.cartridge_id') in movies }}"
+    timeout: "00:00:05"
+  - variables:
+      folder: "{{ movies.get(states('sensor.cartridge_id'), '') }}"
+  - condition: template
+    value_template: "{{ folder != '' }}"
+  - action: script.cartucho_play   # a script made from the Cartucho blueprint
+    data:
+      url: "{{ server }}/v/{{ folder | urlencode }}"
+      subtitle: "{{ server }}/s/{{ folder | urlencode }}.vtt"
+      title: "{{ folder }}"

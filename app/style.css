@@ -1,0 +1,19 @@
+html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden;
+  font-family: "LG Smart UI", "Museo Sans", Arial, sans-serif; color: #fff; }
+video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #000; }
+#subtitle { position: absolute; left: 8%; right: 8%; bottom: 7%; text-align: center;
+  font-size: 52px; line-height: 1.25; font-weight: 600; pointer-events: none;
+  text-shadow: 0 0 6px #000, 0 0 3px #000, 2px 2px 2px #000, -2px -2px 2px #000, 2px -2px 2px #000, -2px 2px 2px #000; }
+#notice { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; align-items: center;
+  justify-content: center; flex-direction: column; font-size: 44px; text-align: center; padding: 0 10%; }
+#notice small { font-size: 28px; opacity: .7; margin-top: 18px; }
+#home { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; padding: 180px 160px; box-sizing: border-box; }
+#home h1 { font-size: 72px; margin: 0 0 24px; color: #e85d04; }
+#home p { font-size: 36px; margin: 0 0 20px; max-width: 1400px; }
+#home .hint { font-size: 26px; opacity: .7; }
+#home code { font-family: monospace; }
+#osd { position: absolute; left: 6%; right: 6%; bottom: 4%; display: none; font-size: 30px;
+  text-shadow: 0 0 6px #000; }
+#osd-title { font-size: 36px; margin-bottom: 8px; }
+#bar { height: 8px; background: rgba(255,255,255,.25); border-radius: 4px; margin-top: 12px; }
+#bar div { height: 100%; width: 0; background: #e85d04; border-radius: 4px; }

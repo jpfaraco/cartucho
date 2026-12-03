@@ -1,0 +1,68 @@
+blueprint:
+  name: Cartucho - play a video on an LG webOS TV
+  description: >-
+    Plays a video URL, with an optional SRT/WebVTT subtitle, in the Cartucho app on an
+    LG webOS TV. Turns the TV on with Wake-on-LAN first if it is off.
+    Needs the LG webOS integration and the Cartucho app installed on the TV.
+  domain: script
+  source_url: https://github.com/jpfaraco/cartucho/blob/main/homeassistant/blueprints/script/cartucho_play.yaml
+  input:
+    tv:
+      name: TV
+      selector:
+        entity:
+          filter:
+            - integration: webostv
+              domain: media_player
+    tv_mac:
+      name: TV MAC address (for Wake-on-LAN)
+      description: Leave empty if you turn the TV on another way. Needs the wake_on_lan integration.
+      default: ""
+      selector:
+        text:
+fields:
+  url:
+    name: Video URL
+    required: true
+    selector:
+      text:
+  subtitle:
+    name: Subtitle URL (SRT or WebVTT)
+    selector:
+      text:
+  title:
+    name: Title
+    selector:
+      text:
+  resume:
+    name: Resume where it stopped
+    default: true
+    selector:
+      boolean:
+mode: restart
+sequence:
+  - variables:
+      tv: !input tv
+      tv_mac: !input tv_mac
+      params: >-
+        {{ dict(url=url, subtitle=subtitle | default(''), title=title | default(''),
+                resume=resume | default(true)) }}
+  - if:
+      - condition: template
+        value_template: "{{ is_state(tv, 'off') and tv_mac != '' }}"
+    then:
+      - action: wake_on_lan.send_magic_packet
+        data:
+          mac: "{{ tv_mac }}"
+      - wait_template: "{{ is_state(tv, 'on') }}"
+        timeout: "00:00:40"
+        continue_on_timeout: false
+      - delay: "00:00:05"
+  - action: webostv.command
+    target:
+      entity_id: "{{ tv }}"
+    data:
+      command: system.launcher/launch
+      payload:
+        id: com.jpfaraco.cartucho
+        params: "{{ params }}"

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Cartucho</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<video id="video" preload="auto"></video>
+<div id="subtitle"></div>
+<div id="notice"></div>
+<div id="home">
+  <h1>Cartucho</h1>
+  <p>Plays a video when Home Assistant tells it to.</p>
+  <p class="hint">Send <code>system.launcher/launch</code> with <code>{"id": "com.jpfaraco.cartucho", "params": {"url": "…"}}</code> through the LG webOS integration.</p>
+  <p class="hint" id="version"></p>
+</div>
+<div id="osd"><div id="osd-title"></div><span id="osd-time"></span><div id="bar"><div></div></div></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "id": "com.jpfaraco.cartucho",
+  "version": "1.0.0",
+  "vendor": "Cartucho",
+  "type": "web",
+  "main": "index.html",
+  "title": "Cartucho",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "resolution": "1920x1080",
+  "bgColor": "#000000",
+  "handlesRelaunch": true,
+  "disableBackHistoryAPI": true
+}
