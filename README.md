@@ -47,7 +47,7 @@ ares-install -d tv dist/com.jpfaraco.cartucho_1.0.0_all.ipk
 ```
 
 If you'd rather not use the command line, [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop)
-does the same in a window: add the TV, then install the `.ipk`.
+does the same in a window: add the TV, then install the `.ipk` from [Releases](https://github.com/jpfaraco/cartucho/releases).
 
 ### Keep Developer Mode alive
 
