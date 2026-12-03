@@ -43,7 +43,7 @@ ares-setup-device --add tv -i "{'host':'TV_IP','port':'9922','username':'prisone
 ares-novacom --device tv --getkey          # type the passphrase shown on the TV
 ares-setup-device --modify tv -i "{'privatekey':'tv_webos','passphrase':'PASSPHRASE'}"
 ares-package app -o dist
-ares-install -d tv dist/com.jpfaraco.cartucho_1.0.0_all.ipk
+ares-install -d tv dist/com.jpfaraco.cartucho_1.1.0_all.ipk
 ```
 
 If you'd rather not use the command line, [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop)
