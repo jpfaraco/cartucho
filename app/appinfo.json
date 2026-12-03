@@ -10,5 +10,6 @@
   "resolution": "1920x1080",
   "bgColor": "#000000",
   "handlesRelaunch": true,
-  "disableBackHistoryAPI": true
+  "disableBackHistoryAPI": true,
+  "iconColor": "#141821"
 }
