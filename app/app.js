@@ -22,7 +22,7 @@
   var osd = $('osd'), osdTitle = $('osd-title'), osdTime = $('osd-time'), bar = document.querySelector('#bar div');
   var library = $('library'), help = $('help');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
-  var movies = [], focusIdx = 0, fromList = false;
+  var movies = [], focusIdx = 0, fromList = false, retryTimer = null;
 
   function showNotice(text, detail) {
     notice.innerHTML = '';
@@ -186,7 +186,13 @@
     help.style.display = 'none';
     library.style.display = 'block';
     fetchLibrary(server, function (list) {
-      if (!list) { movies = []; library.textContent = 'Could not reach ' + server; return; }
+      if (!list) {
+        movies = [];
+        library.textContent = 'Could not reach ' + server + '. Trying again…';
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(function () { if (!current && home.style.display === 'block') showHome(); }, 3000);
+        return;
+      }
       movies = list;
       drawLibrary();
     });
