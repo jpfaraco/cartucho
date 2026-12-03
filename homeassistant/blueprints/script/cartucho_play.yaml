@@ -57,12 +57,22 @@ sequence:
       - wait_template: "{{ is_state(tv, 'on') }}"
         timeout: "00:00:40"
         continue_on_timeout: false
-      - delay: "00:00:05"
-  - action: webostv.command
-    target:
-      entity_id: "{{ tv }}"
-    data:
-      command: system.launcher/launch
-      payload:
-        id: com.jpfaraco.cartucho
-        params: "{{ params }}"
+  # Launch as soon as the TV is on instead of waiting a fixed delay. A TV that has
+  # just woken up can drop the first launch, so retry until the app is in front.
+  - repeat:
+      sequence:
+        - action: webostv.command
+          continue_on_error: true
+          target:
+            entity_id: "{{ tv }}"
+          data:
+            command: system.launcher/launch
+            payload:
+              id: com.jpfaraco.cartucho
+              params: "{{ params }}"
+        - wait_template: "{{ state_attr(tv, 'source') == 'Cartucho' }}"
+          timeout: "00:00:06"
+          continue_on_timeout: true
+      until:
+        - condition: template
+          value_template: "{{ state_attr(tv, 'source') == 'Cartucho' or repeat.index >= 4 }}"
