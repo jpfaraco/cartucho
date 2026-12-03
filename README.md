@@ -67,7 +67,7 @@ movie picked there returns to the grid. The app learns the server from the first
 Assistant plays (`<server>/v/<folder>`), from a `server` launch parameter, or from an
 `app/config.json` with `{"server": "http://SERVER_IP:8099"}` added before packaging.
 Titles and posters come from Jellyfin when the server has `CARTUCHO_JELLYFIN` (Jellyfin's data
-folder, read only), otherwise from the folder names.
+folder, read only) and, for movies Jellyfin has no poster for, from Radarr (`CARTUCHO_RADARR`, its radarr.db) with posters from TMDB's public image server. Otherwise the folder names are used.
 
 ## Home Assistant
 

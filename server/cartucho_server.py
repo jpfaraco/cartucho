@@ -14,7 +14,9 @@ GET /s/<folder>.vtt     -> subtitle as WebVTT, in the first language of CARTUCHO
 Settings (environment): CARTUCHO_MEDIA (default /media/movies), CARTUCHO_BIND (0.0.0.0),
 CARTUCHO_PORT (8099), CARTUCHO_LANGS (comma list, default "pt-br,pob,pt,por"),
 CARTUCHO_EXTRA_SUBS (~/.local/share/cartucho/subtitles), CARTUCHO_CACHE (~/.cache/cartucho),
-CARTUCHO_JELLYFIN (optional: Jellyfin's data folder, the one with data/library.db and metadata/, read only).
+CARTUCHO_JELLYFIN (optional: Jellyfin's data folder, the one with data/library.db and metadata/, read only),
+CARTUCHO_RADARR (optional: Radarr's radarr.db, read only). Radarr fills in titles and TMDB posters for
+movies Jellyfin doesn't have yet; posters then come from TMDB's public image server and are cached.
 """
 import json, mimetypes, os, re, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -26,6 +28,7 @@ CACHE = os.path.expanduser(os.environ.get("CARTUCHO_CACHE", "~/.cache/cartucho")
 EXTRA_SUBS = os.path.expanduser(os.environ.get("CARTUCHO_EXTRA_SUBS", "~/.local/share/cartucho/subtitles"))
 VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts")
 JELLYFIN = os.path.expanduser(os.environ.get("CARTUCHO_JELLYFIN", ""))
+RADARR = os.path.expanduser(os.environ.get("CARTUCHO_RADARR", ""))
 LANGS = [l.strip().lower() for l in os.environ.get("CARTUCHO_LANGS", "pt-br,pob,pt,por").split(",") if l.strip()]
 _lock = threading.Lock()
 
@@ -82,24 +85,61 @@ def jellyfin_items():
     return items
 
 
+_rd = {"at": 0, "items": {}}
+
+
+def radarr_items():
+    """{folder name: (title, year, TMDB poster URL)} from Radarr's database, cached for a minute."""
+    if not RADARR:
+        return {}
+    if time.time() - _rd["at"] < 60:
+        return _rd["items"]
+    items = {}
+    try:
+        with sqlite3.connect(f"file:{RADARR}?mode=ro", uri=True, timeout=5) as c:
+            for path, title, year, images in c.execute(
+                    "select m.Path, mm.Title, mm.Year, mm.Images from Movies m "
+                    "join MovieMetadata mm on m.MovieMetadataId = mm.Id"):
+                url = next((i.get("remoteUrl") for i in json.loads(images or "[]")
+                            if i.get("coverType") == "poster"), None)
+                if url:
+                    url = url.replace("/t/p/original/", "/t/p/w342/")
+                items[os.path.basename(path.rstrip("/"))] = (title, year, url)
+    except Exception as e:
+        sys.stderr.write(f"radarr metadata unavailable: {e}\n")
+    _rd.update(at=time.time(), items=items)
+    return items
+
+
+def movie_info(folder_name):
+    """(title, year, poster) where poster is a local file, a TMDB URL or None."""
+    jf, rd = jellyfin_items().get(folder_name), radarr_items().get(folder_name)
+    if jf and jf[2]:
+        return jf
+    if rd:
+        return rd
+    return jf or (split_name(folder_name) + (None,))
+
+
 def library():
-    jf = jellyfin_items()
     out = []
     for d in sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d))):
-        title, year, poster = jf.get(d) or (split_name(d) + (None,))
+        title, year, poster = movie_info(d)
         out.append({"folder": d, "title": title, "year": year, "poster": bool(poster)})
     out.sort(key=lambda m: re.sub(r"^(the|o|a|os|as)\s+", "", m["title"].lower()))
     return out
 
 
 def poster_jpg(folder_name):
-    src = (jellyfin_items().get(folder_name) or (None, None, None))[2]
+    src = movie_info(folder_name)[2]
     if not src:
         return None
     os.makedirs(os.path.join(CACHE, "posters"), exist_ok=True)
     cached = os.path.join(CACHE, "posters", re.sub(r"[^\w.-]", "_", folder_name) + ".jpg")
+    remote = src.startswith("https://")
     with _lock:
-        if not (os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(src)):
+        stale = not os.path.exists(cached) or (not remote and os.path.getmtime(cached) < os.path.getmtime(src))
+        if stale:
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", "scale=300:-2", "-q:v", "4", cached],
                            check=True, timeout=60)
     with open(cached, "rb") as fh:
