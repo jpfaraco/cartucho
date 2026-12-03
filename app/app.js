@@ -9,14 +9,20 @@
 //   resume     true (default) resumes where this url last stopped, false starts from the beginning
 //   action     "stop" | "pause" | "play" | "toggle" | "seek" (with "position" in seconds),
 //              acts on what is already playing without changing the video
+//   server     a Cartucho server (server/cartucho_server.py) base URL. Remembered, and also
+//              learned from any url of the form <server>/v/<folder>, or read from an optional
+//              config.json {"server": "..."} next to index.html. With a server known, opening
+//              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
   var osd = $('osd'), osdTitle = $('osd-title'), osdTime = $('osd-time'), bar = document.querySelector('#bar div');
+  var library = $('library'), help = $('help');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
+  var movies = [], focusIdx = 0, fromList = false;
 
   function showNotice(text, detail) {
     notice.innerHTML = '';
@@ -121,6 +127,96 @@
     try { return parseInt(localStorage.getItem(storeKey(url)), 10) || 0; } catch (e) { return 0; }
   }
 
+  function getServer() { try { return localStorage.getItem('server') || ''; } catch (e) { return ''; } }
+  function setServer(s) { try { localStorage.setItem('server', String(s).replace(/\/+$/, '')); } catch (e) {} }
+  function rememberServer(p) {
+    if (p.server) { setServer(p.server); return; }
+    var m = p.url && /^(https?:\/\/[^\/]+)\/v\//.exec(p.url);
+    if (m) setServer(m[1]);
+  }
+  function loadConfig(done) {
+    if (getServer()) { done(); return; }
+    var xhr = new XMLHttpRequest();
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      try { var c = JSON.parse(xhr.responseText); if (c && c.server) setServer(c.server); } catch (e) {}
+      done();
+    };
+    try { xhr.open('GET', 'config.json'); xhr.send(); } catch (e) { done(); }
+  }
+
+  function splitName(n) {
+    var m = /^(.*?)\s*\((\d{4})\)/.exec(n);
+    return m ? { title: m[1], year: m[2] } : { title: n, year: '' };
+  }
+  function movieUrl(name) { return getServer() + '/v/' + encodeURIComponent(name); }
+
+  function showHome() {
+    hideNotice();
+    osd.style.display = 'none';
+    subEl.innerHTML = '';
+    home.style.display = 'block';
+    var server = getServer();
+    if (!server) { library.style.display = 'none'; help.style.display = 'block'; return; }
+    help.style.display = 'none';
+    library.style.display = 'block';
+    var xhr = new XMLHttpRequest();
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status !== 200) { movies = []; library.textContent = 'Could not reach ' + server; return; }
+      try { movies = JSON.parse(xhr.responseText); } catch (e) { movies = []; }
+      drawLibrary();
+    };
+    xhr.open('GET', server + '/movies');
+    xhr.send();
+  }
+
+  function drawLibrary() {
+    library.innerHTML = '';
+    if (!movies.length) { library.textContent = 'No movies found'; return; }
+    for (var i = 0; i < movies.length; i++) {
+      var n = splitName(movies[i]), item = document.createElement('div'), t = document.createElement('span');
+      item.className = 'item';
+      t.textContent = n.title;
+      item.appendChild(t);
+      var info = [], pos = savedPosition(movieUrl(movies[i]));
+      if (pos) info.push('Resume at ' + fmt(pos));
+      if (n.year) info.push(n.year);
+      if (info.length) {
+        var small = document.createElement('small');
+        small.textContent = info.join('     ');
+        item.appendChild(small);
+      }
+      (function (idx) {
+        item.addEventListener('mouseover', function () { setFocus(idx); });
+        item.addEventListener('click', function () { playMovie(idx); });
+      })(i);
+      library.appendChild(item);
+    }
+    setFocus(focusIdx);
+  }
+
+  function setFocus(i) {
+    var items = library.children;
+    if (!items.length) return;
+    focusIdx = Math.max(0, Math.min(items.length - 1, i));
+    for (var k = 0; k < items.length; k++) items[k].className = k === focusIdx ? 'item focus' : 'item';
+    var el = items[focusIdx];
+    if (el.offsetTop < library.scrollTop) library.scrollTop = el.offsetTop;
+    else if (el.offsetTop + el.offsetHeight > library.scrollTop + library.clientHeight)
+      library.scrollTop = el.offsetTop + el.offsetHeight - library.clientHeight;
+  }
+
+  function playMovie(i) {
+    var name = movies[i];
+    if (!name) return;
+    fromList = true;
+    play({ url: movieUrl(name), subtitle: getServer() + '/s/' + encodeURIComponent(name) + '.vtt',
+           title: splitName(name).title });
+  }
+
+  function libraryActive() { return !current && home.style.display === 'block' && library.style.display === 'block'; }
+
   function play(p) {
     savePosition(true);
     current = { url: p.url, title: p.title || '' };
@@ -135,10 +231,13 @@
     if (pr && pr['catch']) pr['catch'](function () {});
   }
 
-  function stopAndClose() {
+  // Back from a movie picked in the list returns to the list; anything else closes the app.
+  function stopAndClose(forceClose) {
     savePosition(true);
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
     current = null;
+    if (fromList && !forceClose) { fromList = false; showHome(); return; }
+    fromList = false;
     if (window.PalmSystem && window.PalmSystem.platformBack) window.PalmSystem.platformBack();
     else window.close();
   }
@@ -149,17 +248,19 @@
 
   function handleLaunch(raw) {
     var p = parseParams(raw);
+    rememberServer(p);
     switch (p.action) {
-      case 'stop': stopAndClose(); return;
+      case 'stop': stopAndClose(true); return;
       case 'pause': video.pause(); showOsd(true); return;
       case 'play': video.play(); showOsd(); return;
       case 'toggle': togglePlay(); return;
       case 'seek': if (typeof p.position === 'number') seekTo(p.position); return;
     }
     if (!p.url) {
-      if (!current) { hideNotice(); home.style.display = 'block'; }
+      if (!current) showHome();
       return;
     }
+    fromList = false;
     if (current && p.url === current.url && video.src && !video.ended) {
       if (p.subtitle) loadSubtitle(p.subtitle);
       if (typeof p.start === 'number') seekTo(p.start);
@@ -198,6 +299,17 @@
 
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    if (libraryActive() && movies.length) {
+      if (k === 38) setFocus(focusIdx - 1);                       // Up
+      else if (k === 40) setFocus(focusIdx + 1);                  // Down
+      else if (k === 33) setFocus(focusIdx - 8);                  // Channel up
+      else if (k === 34) setFocus(focusIdx + 8);                  // Channel down
+      else if (k === 13 || k === 415) playMovie(focusIdx);        // OK, Play
+      else if (k === 461 || k === 8) stopAndClose(true);          // Back
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (!current && k !== 461 && k !== 8) return;
     if (k === 13 || k === 415 || k === 19) {             // OK, Play, Pause
       if (k === 415) video.play(); else if (k === 19) video.pause(); else togglePlay();
@@ -219,6 +331,8 @@
   document.addEventListener('visibilitychange', function () { if (document.hidden) savePosition(true); });
   document.addEventListener('webOSRelaunch', function (e) { handleLaunch(e.detail); });
   $('version').textContent = 'Version ' + VERSION;
-  handleLaunch(window.PalmSystem ? window.PalmSystem.launchParams
-    : (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null));
+  loadConfig(function () {
+    handleLaunch(window.PalmSystem ? window.PalmSystem.launchParams
+      : (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null));
+  });
 })();
