@@ -20,9 +20,9 @@
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
   var osd = $('osd'), osdTitle = $('osd-title'), osdTime = $('osd-time'), bar = document.querySelector('#bar div');
-  var library = $('library'), help = $('help');
+  var library = $('library'), help = $('help'), choice = $('choice');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
-  var movies = [], focusIdx = 0, fromList = false, retryTimer = null;
+  var movies = [], focusIdx = 0, fromList = false, retryTimer = null, choiceIdx = 0, choiceMovie = -1;
 
   function showNotice(text, detail) {
     notice.innerHTML = '';
@@ -228,7 +228,7 @@
       card.appendChild(name);
       (function (idx) {
         card.addEventListener('mouseover', function () { setFocus(idx); });
-        card.addEventListener('click', function () { playMovie(idx); });
+        card.addEventListener('click', function () { pickMovie(idx); });
       })(i);
       library.appendChild(card);
     }
@@ -252,12 +252,52 @@
       library.scrollTop = el.offsetTop + el.offsetHeight - library.clientHeight;
   }
 
-  function playMovie(i) {
+  // A movie stopped halfway asks whether to resume or start over.
+  function pickMovie(i) {
+    var m = movies[i];
+    if (!m) return;
+    var pos = savedPosition(movieUrl(m.folder));
+    if (!pos) { playMovie(i, false); return; }
+    choiceMovie = i;
+    choice.innerHTML = '';
+    var h = document.createElement('div');
+    h.className = 'title';
+    h.textContent = m.title;
+    choice.appendChild(h);
+    var opts = ['Resume at ' + fmt(pos), 'Start from the beginning'];
+    for (var k = 0; k < opts.length; k++) {
+      var o = document.createElement('div');
+      o.className = 'opt';
+      o.textContent = opts[k];
+      (function (idx) {
+        o.addEventListener('mouseover', function () { setChoice(idx); });
+        o.addEventListener('click', function () { choose(idx); });
+      })(k);
+      choice.appendChild(o);
+    }
+    choice.style.display = 'block';
+    setChoice(0);
+  }
+  function setChoice(i) {
+    var opts = choice.querySelectorAll('.opt');
+    choiceIdx = Math.max(0, Math.min(opts.length - 1, i));
+    for (var k = 0; k < opts.length; k++) opts[k].className = k === choiceIdx ? 'opt focus' : 'opt';
+  }
+  function closeChoice() { choice.style.display = 'none'; choiceMovie = -1; }
+  function choose(i) {
+    var m = choiceMovie;
+    closeChoice();
+    playMovie(m, i === 1);
+  }
+
+  function playMovie(i, fromStart) {
     var m = movies[i];
     if (!m) return;
     fromList = true;
-    play({ url: movieUrl(m.folder), subtitle: getServer() + '/s/' + encodeURIComponent(m.folder) + '.vtt',
-           title: m.title });
+    var p = { url: movieUrl(m.folder), subtitle: getServer() + '/s/' + encodeURIComponent(m.folder) + '.vtt',
+              title: m.title };
+    if (fromStart) p.start = 0;
+    play(p);
   }
 
   function libraryActive() { return !current && home.style.display === 'block' && library.style.display === 'block'; }
@@ -318,9 +358,9 @@
   video.addEventListener('loadedmetadata', function () {
     if (pendingSeek && pendingSeek < video.duration - RESUME_TAIL) {
       video.currentTime = pendingSeek;
-      showNotice('Resuming at ' + fmt(pendingSeek));
-      holdNotice = Date.now() + 2500;
-      setTimeout(hideNotice, 2500);
+      showNotice('Resuming at ' + fmt(pendingSeek), 'Press Down to start from the beginning');
+      holdNotice = Date.now() + 5000;
+      setTimeout(function () { if (Date.now() >= holdNotice) hideNotice(); }, 5000);
     }
     pendingSeek = null;
   });
@@ -344,13 +384,29 @@
 
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    if (choiceMovie >= 0) {
+      if (k === 38) setChoice(choiceIdx - 1);
+      else if (k === 40) setChoice(choiceIdx + 1);
+      else if (k === 13 || k === 415) choose(choiceIdx);
+      else if (k === 461 || k === 8) closeChoice();
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (current && k === 40 && Date.now() < holdNotice) {    // Down during "Resuming at": start over
+      holdNotice = 0;
+      hideNotice();
+      seekTo(0);
+      e.preventDefault();
+      return;
+    }
     if (libraryActive() && !movies.length && (k === 13 || k === 415)) { showHome(); e.preventDefault(); return; }
     if (libraryActive() && movies.length) {
       if (k === 37) setFocus(focusIdx - 1);                       // Left
       else if (k === 39) setFocus(focusIdx + 1);                  // Right
       else if (k === 38 || k === 33) setFocus(focusIdx - columns()); // Up, Channel up
       else if (k === 40 || k === 34) setFocus(focusIdx + columns()); // Down, Channel down
-      else if (k === 13 || k === 415) playMovie(focusIdx);        // OK, Play
+      else if (k === 13 || k === 415) pickMovie(focusIdx);        // OK, Play
       else if (k === 461 || k === 8) stopAndClose(true);          // Back
       else return;
       e.preventDefault();
