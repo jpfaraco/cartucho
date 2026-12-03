@@ -59,6 +59,16 @@ session. Run it daily from cron at a time the TV is usually on:
 30 20 * * * /path/to/cartucho/scripts/renew-devmode.sh tv >> ~/.local/state/renew-devmode.log 2>&1
 ```
 
+## Movie list
+
+Open the app from the TV's launcher, without a cartridge, and it shows a poster grid of your
+movies when it knows a Cartucho server: arrows to move, OK to play, Back to leave. Back from a
+movie picked there returns to the grid. The app learns the server from the first video Home
+Assistant plays (`<server>/v/<folder>`), from a `server` launch parameter, or from an
+`app/config.json` with `{"server": "http://SERVER_IP:8099"}` added before packaging.
+Titles and posters come from Jellyfin when the server has `CARTUCHO_JELLYFIN` (Jellyfin's data
+folder, read only), otherwise from the folder names.
+
 ## Home Assistant
 
 You need the [LG webOS TV](https://www.home-assistant.io/integrations/webostv/) integration.

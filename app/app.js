@@ -149,7 +149,32 @@
     var m = /^(.*?)\s*\((\d{4})\)/.exec(n);
     return m ? { title: m[1], year: m[2] } : { title: n, year: '' };
   }
-  function movieUrl(name) { return getServer() + '/v/' + encodeURIComponent(name); }
+  function movieUrl(folder) { return getServer() + '/v/' + encodeURIComponent(folder); }
+
+  // /library has Jellyfin titles and posters; older servers only have /movies (folder names).
+  function fetchLibrary(server, done) {
+    var xhr = new XMLHttpRequest();
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      var list = null;
+      try { list = xhr.status === 200 ? JSON.parse(xhr.responseText) : null; } catch (e) {}
+      if (list) { done(list); return; }
+      var old = new XMLHttpRequest();
+      old.onreadystatechange = function () {
+        if (old.readyState !== 4) return;
+        var names = null;
+        try { names = old.status === 200 ? JSON.parse(old.responseText) : null; } catch (e) {}
+        done(names && names.map(function (n) {
+          var s = splitName(n);
+          return { folder: n, title: s.title, year: s.year, poster: false };
+        }));
+      };
+      old.open('GET', server + '/movies');
+      old.send();
+    };
+    xhr.open('GET', server + '/library');
+    xhr.send();
+  }
 
   function showHome() {
     hideNotice();
@@ -160,47 +185,61 @@
     if (!server) { library.style.display = 'none'; help.style.display = 'block'; return; }
     help.style.display = 'none';
     library.style.display = 'block';
-    var xhr = new XMLHttpRequest();
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      if (xhr.status !== 200) { movies = []; library.textContent = 'Could not reach ' + server; return; }
-      try { movies = JSON.parse(xhr.responseText); } catch (e) { movies = []; }
+    fetchLibrary(server, function (list) {
+      if (!list) { movies = []; library.textContent = 'Could not reach ' + server; return; }
+      movies = list;
       drawLibrary();
-    };
-    xhr.open('GET', server + '/movies');
-    xhr.send();
+    });
   }
 
   function drawLibrary() {
     library.innerHTML = '';
     if (!movies.length) { library.textContent = 'No movies found'; return; }
+    var server = getServer();
     for (var i = 0; i < movies.length; i++) {
-      var n = splitName(movies[i]), item = document.createElement('div'), t = document.createElement('span');
-      item.className = 'item';
-      t.textContent = n.title;
-      item.appendChild(t);
-      var info = [], pos = savedPosition(movieUrl(movies[i]));
-      if (pos) info.push('Resume at ' + fmt(pos));
-      if (n.year) info.push(n.year);
-      if (info.length) {
-        var small = document.createElement('small');
-        small.textContent = info.join('     ');
-        item.appendChild(small);
+      var m = movies[i], card = document.createElement('div'), art = document.createElement('div');
+      card.className = 'card';
+      art.className = 'art';
+      if (m.poster) {
+        var img = document.createElement('img');
+        img.src = server + '/p/' + encodeURIComponent(m.folder) + '.jpg';
+        art.appendChild(img);
+      } else {
+        art.className = 'art blank';
+        art.textContent = m.title;
       }
+      var pos = savedPosition(movieUrl(m.folder));
+      if (pos) {
+        var badge = document.createElement('span');
+        badge.className = 'resume';
+        badge.textContent = fmt(pos);
+        art.appendChild(badge);
+      }
+      card.appendChild(art);
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = m.title + (m.year ? ' (' + m.year + ')' : '');
+      card.appendChild(name);
       (function (idx) {
-        item.addEventListener('mouseover', function () { setFocus(idx); });
-        item.addEventListener('click', function () { playMovie(idx); });
+        card.addEventListener('mouseover', function () { setFocus(idx); });
+        card.addEventListener('click', function () { playMovie(idx); });
       })(i);
-      library.appendChild(item);
+      library.appendChild(card);
     }
     setFocus(focusIdx);
+  }
+
+  function columns() {
+    var items = library.children, n = 1;
+    while (n < items.length && items[n].offsetTop === items[0].offsetTop) n++;
+    return n;
   }
 
   function setFocus(i) {
     var items = library.children;
     if (!items.length) return;
     focusIdx = Math.max(0, Math.min(items.length - 1, i));
-    for (var k = 0; k < items.length; k++) items[k].className = k === focusIdx ? 'item focus' : 'item';
+    for (var k = 0; k < items.length; k++) items[k].className = k === focusIdx ? 'card focus' : 'card';
     var el = items[focusIdx];
     if (el.offsetTop < library.scrollTop) library.scrollTop = el.offsetTop;
     else if (el.offsetTop + el.offsetHeight > library.scrollTop + library.clientHeight)
@@ -208,11 +247,11 @@
   }
 
   function playMovie(i) {
-    var name = movies[i];
-    if (!name) return;
+    var m = movies[i];
+    if (!m) return;
     fromList = true;
-    play({ url: movieUrl(name), subtitle: getServer() + '/s/' + encodeURIComponent(name) + '.vtt',
-           title: splitName(name).title });
+    play({ url: movieUrl(m.folder), subtitle: getServer() + '/s/' + encodeURIComponent(m.folder) + '.vtt',
+           title: m.title });
   }
 
   function libraryActive() { return !current && home.style.display === 'block' && library.style.display === 'block'; }
@@ -300,10 +339,10 @@
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
     if (libraryActive() && movies.length) {
-      if (k === 38) setFocus(focusIdx - 1);                       // Up
-      else if (k === 40) setFocus(focusIdx + 1);                  // Down
-      else if (k === 33) setFocus(focusIdx - 8);                  // Channel up
-      else if (k === 34) setFocus(focusIdx + 8);                  // Channel down
+      if (k === 37) setFocus(focusIdx - 1);                       // Left
+      else if (k === 39) setFocus(focusIdx + 1);                  // Right
+      else if (k === 38 || k === 33) setFocus(focusIdx - columns()); // Up, Channel up
+      else if (k === 40 || k === 34) setFocus(focusIdx + columns()); // Down, Channel down
       else if (k === 13 || k === 415) playMovie(focusIdx);        // OK, Play
       else if (k === 461 || k === 8) stopAndClose(true);          // Back
       else return;

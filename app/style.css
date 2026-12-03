@@ -7,18 +7,24 @@ video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; backgrou
 #notice { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; align-items: center;
   justify-content: center; flex-direction: column; font-size: 44px; text-align: center; padding: 0 10%; }
 #notice small { font-size: 28px; opacity: .7; margin-top: 18px; }
-#home { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; padding: 100px 160px; box-sizing: border-box; }
+#home { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; padding: 60px 132px; box-sizing: border-box; }
 #home h1 { font-size: 72px; margin: 0 0 24px; color: #e85d04; }
 #home p { font-size: 36px; margin: 0 0 20px; max-width: 1400px; }
 #home .hint { font-size: 26px; opacity: .7; }
-#version { position: absolute; left: 160px; bottom: 30px; }
-#library { position: absolute; left: 160px; right: 160px; top: 220px; bottom: 90px; overflow: hidden;
-  font-size: 36px; }
-#library .item { display: flex; justify-content: space-between; align-items: baseline;
-  padding: 16px 32px; margin-bottom: 6px; border-radius: 12px; font-size: 42px; }
-#library .item small { font-size: 30px; opacity: .7; white-space: nowrap; margin-left: 40px; }
-#library .item.focus { background: #e85d04; }
-#library .item.focus small { opacity: .9; }
+#version { position: absolute; right: 132px; top: 80px; }
+#library { position: absolute; left: 120px; right: 100px; top: 190px; bottom: 70px; overflow: hidden;
+  font-size: 36px; padding: 12px 0 0 12px; }
+#library .card { display: inline-block; vertical-align: top; width: 216px; margin: 0 24px 28px 0; }
+#library .art { position: relative; width: 216px; height: 324px; border-radius: 10px; overflow: hidden;
+  background: #222; box-sizing: border-box; border: 5px solid transparent; }
+#library .art img { width: 100%; height: 100%; display: block; }
+#library .art.blank { display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 18px; font-size: 30px; }
+#library .resume { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,.75);
+  font-size: 22px; padding: 6px 10px; }
+#library .name { font-size: 24px; margin-top: 10px; height: 60px; overflow: hidden; opacity: .75; }
+#library .card.focus .art { border-color: #e85d04; }
+#library .card.focus .name { opacity: 1; color: #e85d04; }
 #home code { font-family: monospace; }
 #osd { position: absolute; left: 6%; right: 6%; bottom: 4%; display: none; font-size: 30px;
   text-shadow: 0 0 6px #000; }

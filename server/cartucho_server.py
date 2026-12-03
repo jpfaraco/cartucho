@@ -4,15 +4,19 @@ per movie (Jellyfin/Plex/Radarr style). Serves original files, no transcoding. L
 read only, no authentication: bind it to your LAN address, never expose it to the internet.
 
 GET /movies             -> JSON list of movie folders
+GET /library            -> JSON [{folder, title, year, poster}], titles and posters from Jellyfin when
+                           CARTUCHO_JELLYFIN is set, otherwise from the folder names
+GET /p/<folder>.jpg     -> the movie's poster, scaled down for the TV
 GET /v/<folder>         -> the folder's largest video file (HTTP Range supported)
 GET /s/<folder>.vtt     -> subtitle as WebVTT, in the first language of CARTUCHO_LANGS found:
                            <EXTRA_SUBS>/<folder>.srt, then a sidecar .srt, then an embedded text track
 
 Settings (environment): CARTUCHO_MEDIA (default /media/movies), CARTUCHO_BIND (0.0.0.0),
 CARTUCHO_PORT (8099), CARTUCHO_LANGS (comma list, default "pt-br,pob,pt,por"),
-CARTUCHO_EXTRA_SUBS (~/.local/share/cartucho/subtitles), CARTUCHO_CACHE (~/.cache/cartucho).
+CARTUCHO_EXTRA_SUBS (~/.local/share/cartucho/subtitles), CARTUCHO_CACHE (~/.cache/cartucho),
+CARTUCHO_JELLYFIN (optional: Jellyfin's data folder, the one with data/library.db and metadata/, read only).
 """
-import json, mimetypes, os, re, subprocess, sys, threading, urllib.parse
+import json, mimetypes, os, re, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 ROOT = os.environ.get("CARTUCHO_MEDIA", "/media/movies")
@@ -21,6 +25,7 @@ CACHE = os.path.expanduser(os.environ.get("CARTUCHO_CACHE", "~/.cache/cartucho")
 # Subtitles you add yourself, named <folder name>.srt. Checked first, useful when the media folders are read only.
 EXTRA_SUBS = os.path.expanduser(os.environ.get("CARTUCHO_EXTRA_SUBS", "~/.local/share/cartucho/subtitles"))
 VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts")
+JELLYFIN = os.path.expanduser(os.environ.get("CARTUCHO_JELLYFIN", ""))
 LANGS = [l.strip().lower() for l in os.environ.get("CARTUCHO_LANGS", "pt-br,pob,pt,por").split(",") if l.strip()]
 _lock = threading.Lock()
 
@@ -31,6 +36,74 @@ def folder_path(name):
         return None
     p = os.path.join(ROOT, name)
     return p if os.path.isdir(p) else None
+
+
+def split_name(name):
+    m = re.match(r"^(.*?)\s*\((\d{4})\)", name)
+    return (m.group(1), int(m.group(2))) if m else (name, None)
+
+
+_jf = {"at": 0, "items": {}}
+
+
+def jellyfin_items():
+    """{folder name: (title, year, poster path)} read from Jellyfin's database, cached for a minute.
+    Works with Jellyfin 10.10 (library.db) and 10.11+ (jellyfin.db). Any error just means no metadata."""
+    if not JELLYFIN:
+        return {}
+    if time.time() - _jf["at"] < 60:
+        return _jf["items"]
+    items, meta = {}, os.path.join(JELLYFIN, "metadata")
+    def add(path, name, year, poster):
+        if path and name:
+            poster = (poster or "").replace("%MetadataPath%", meta)
+            items[os.path.basename(os.path.dirname(path))] = (name, year, poster if os.path.isfile(poster) else None)
+    try:
+        old = os.path.join(JELLYFIN, "data", "library.db")
+        new = os.path.join(JELLYFIN, "data", "jellyfin.db")
+        if os.path.exists(old):
+            with sqlite3.connect(f"file:{old}?mode=ro", uri=True, timeout=5) as c:
+                for path, name, year, images in c.execute(
+                        "select Path, Name, ProductionYear, Images from TypedBaseItems "
+                        "where type = 'MediaBrowser.Controller.Entities.Movies.Movie'"):
+                    poster = next((f.split("*")[0] for f in (images or "").split("|")
+                                   if f.count("*") >= 2 and f.split("*")[2] == "Primary"), None)
+                    add(path, name, year, poster)
+        if not items and os.path.exists(new):
+            with sqlite3.connect(f"file:{new}?mode=ro", uri=True, timeout=5) as c:
+                for path, name, year, poster in c.execute(
+                        "select b.Path, b.Name, b.ProductionYear, "
+                        "(select i.Path from BaseItemImageInfos i where i.ItemId = b.Id and i.ImageType = 0 limit 1) "
+                        "from BaseItems b where b.Type = 'MediaBrowser.Controller.Entities.Movies.Movie'"):
+                    add(path, name, year, poster)
+    except Exception as e:
+        sys.stderr.write(f"jellyfin metadata unavailable: {e}\n")
+    _jf.update(at=time.time(), items=items)
+    return items
+
+
+def library():
+    jf = jellyfin_items()
+    out = []
+    for d in sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d))):
+        title, year, poster = jf.get(d) or (split_name(d) + (None,))
+        out.append({"folder": d, "title": title, "year": year, "poster": bool(poster)})
+    out.sort(key=lambda m: re.sub(r"^(the|o|a|os|as)\s+", "", m["title"].lower()))
+    return out
+
+
+def poster_jpg(folder_name):
+    src = (jellyfin_items().get(folder_name) or (None, None, None))[2]
+    if not src:
+        return None
+    os.makedirs(os.path.join(CACHE, "posters"), exist_ok=True)
+    cached = os.path.join(CACHE, "posters", re.sub(r"[^\w.-]", "_", folder_name) + ".jpg")
+    with _lock:
+        if not (os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(src)):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", "scale=300:-2", "-q:v", "4", cached],
+                           check=True, timeout=60)
+    with open(cached, "rb") as fh:
+        return fh.read()
 
 
 def video_file(folder):
@@ -135,6 +208,13 @@ class H(BaseHTTPRequestHandler):
             if path in ("/movies", "/filmes"):
                 names = sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d)))
                 return self._send(200, json.dumps(names, ensure_ascii=False), "application/json; charset=utf-8")
+            if path == "/library":
+                return self._send(200, json.dumps(library(), ensure_ascii=False), "application/json; charset=utf-8")
+            m = re.fullmatch(r"/p/(.+)\.jpg", path)
+            if m:
+                name = urllib.parse.unquote(m.group(1))
+                jpg = poster_jpg(name) if folder_path(name) else None
+                return self._send(200, jpg, "image/jpeg") if jpg else self._send(404, "no poster")
             m = re.fullmatch(r"/s/(.+)\.vtt", path)
             if m:
                 folder = folder_path(m.group(1))
