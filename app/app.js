@@ -188,7 +188,7 @@
     fetchLibrary(server, function (list) {
       if (!list) {
         movies = [];
-        library.textContent = 'Could not reach ' + server + '. Trying again…';
+        library.textContent = 'Could not reach ' + server + '. Trying again every few seconds, or press OK to try now.';
         clearTimeout(retryTimer);
         retryTimer = setTimeout(function () { if (!current && home.style.display === 'block') showHome(); }, 3000);
         return;
@@ -344,6 +344,7 @@
 
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    if (libraryActive() && !movies.length && (k === 13 || k === 415)) { showHome(); e.preventDefault(); return; }
     if (libraryActive() && movies.length) {
       if (k === 37) setFocus(focusIdx - 1);                       // Left
       else if (k === 39) setFocus(focusIdx + 1);                  // Right
