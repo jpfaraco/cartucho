@@ -124,6 +124,8 @@ def movie_info(folder_name):
 def library():
     out = []
     for d in sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d))):
+        if not video_file(os.path.join(ROOT, d)):
+            continue  # empty folder, e.g. a movie Radarr hasn't downloaded yet
         title, year, poster = movie_info(d)
         out.append({"folder": d, "title": title, "year": year, "poster": bool(poster)})
     out.sort(key=lambda m: re.sub(r"^(the|o|a|os|as)\s+", "", m["title"].lower()))
