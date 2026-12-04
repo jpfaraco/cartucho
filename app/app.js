@@ -4,6 +4,8 @@
 // Launch params (all optional except url when starting playback):
 //   url        video URL (anything the TV decodes natively: mkv/mp4, H.264/HEVC, AAC/AC3/EAC3...)
 //   subtitle   SRT or WebVTT URL, drawn by the app itself (no browser track support needed)
+//   audio      URL of the server's /a/<folder>.json, which says which audio track is in the movie's
+//              original language. Learned from any url of the form <server>/v/<folder> when left out.
 //   title      shown on the loading screen and the on-screen display
 //   start      start position in seconds (overrides resume)
 //   resume     true (default) resumes where this url last stopped, false starts from the beginning
@@ -15,13 +17,14 @@
 //              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.1.0';
+  var VERSION = '1.2.0';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
   var osd = $('osd'), osdTitle = $('osd-title'), osdTime = $('osd-time'), bar = document.querySelector('#bar div');
   var library = $('library'), help = $('help'), choice = $('choice');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
+  var audioInfo = null, audioApplied = false;
   var movies = [], focusIdx = 0, fromList = false, retryTimer = null, choiceIdx = 0, choiceMovie = -1;
 
   function showNotice(text, detail) {
@@ -300,6 +303,47 @@
     play(p);
   }
 
+  // Audio: files often carry a dubbed track marked as default. The server says which track is in the
+  // original language, and the yellow button cycles through the tracks.
+  function audioUrl(p) {
+    if (p.audio) return p.audio;
+    var m = /^(.*)\/v\/([^\/?#]+)$/.exec(p.url || '');
+    return m ? m[1] + '/a/' + m[2] + '.json' : null;
+  }
+  function loadAudio(url) {
+    audioInfo = null; audioApplied = false;
+    if (!url) return;
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url);
+    xhr.onload = function () {
+      if (xhr.status !== 200) return;
+      try { audioInfo = JSON.parse(xhr.responseText); } catch (e) { return; }
+      applyAudio();
+    };
+    xhr.send();
+  }
+  function tracks() { var t = video.audioTracks; return t && t.length > 1 ? t : null; }
+  function enabledTrack(t) { for (var i = 0; i < t.length; i++) if (t[i].enabled) return i; return 0; }
+  function enableTrack(t, n) { for (var i = 0; i < t.length; i++) t[i].enabled = (i === n); }
+  function applyAudio() {
+    var t = tracks();
+    if (audioApplied || !t || !audioInfo || audioInfo.pick == null || audioInfo.pick >= t.length) return;
+    audioApplied = true;
+    if (enabledTrack(t) !== audioInfo.pick) enableTrack(t, audioInfo.pick);
+  }
+  function trackName(t, n) {
+    var info = audioInfo && audioInfo.tracks && audioInfo.tracks[n];
+    var name = (info && (info.title || info.lang)) || t[n].label || t[n].language || '';
+    return (n + 1) + ' of ' + t.length + (name ? ': ' + name : '');
+  }
+  function nextAudio() {
+    var t = tracks();
+    if (!t) { showNotice(video.audioTracks ? 'This movie has one audio track' : 'This TV does not let the app change the audio'); }
+    else { var n = (enabledTrack(t) + 1) % t.length; audioApplied = true; enableTrack(t, n); showNotice('Audio ' + trackName(t, n)); }
+    holdNotice = Date.now() + 3000;
+    setTimeout(function () { if (Date.now() >= holdNotice) hideNotice(); }, 3000);
+  }
+
   function libraryActive() { return !current && home.style.display === 'block' && library.style.display === 'block'; }
 
   function play(p) {
@@ -308,6 +352,7 @@
     home.style.display = 'none';
     showNotice(p.title ? 'Loading ' + p.title : 'Loading');
     loadSubtitle(p.subtitle);
+    loadAudio(audioUrl(p));
     var start = typeof p.start === 'number' ? p.start : (p.resume === false ? 0 : savedPosition(p.url));
     pendingSeek = start > 0 ? start : null;
     video.src = p.url;
@@ -356,6 +401,7 @@
   }
 
   video.addEventListener('loadedmetadata', function () {
+    applyAudio();
     if (pendingSeek && pendingSeek < video.duration - RESUME_TAIL) {
       video.currentTime = pendingSeek;
       showNotice('Resuming at ' + fmt(pendingSeek), 'Press Down to start from the beginning');
@@ -422,6 +468,8 @@
       seekBy(k === 417 ? 30 : 10);
     } else if (k === 38 || k === 40) {                   // Up, Down
       showOsd();
+    } else if (k === 405) {                              // Yellow: next audio track
+      nextAudio();
     } else if (k === 461 || k === 413 || k === 8) {      // Back, Stop
       stopAndClose();
     } else {

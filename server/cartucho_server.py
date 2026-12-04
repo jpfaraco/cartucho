@@ -10,6 +10,8 @@ GET /p/<folder>.jpg     -> the movie's poster, scaled down for the TV
 GET /v/<folder>         -> the folder's largest video file (HTTP Range supported)
 GET /s/<folder>.vtt     -> subtitle as WebVTT, in the first language of CARTUCHO_LANGS found:
                            <EXTRA_SUBS>/<folder>.srt, then a sidecar .srt, then an embedded text track
+GET /a/<folder>.json    -> {original, tracks: [{lang, title, default}], pick}: the movie's audio tracks and
+                           the one in its original language (from Radarr), so the app can skip a dubbed default
 
 Settings (environment): CARTUCHO_MEDIA (default /media/movies), CARTUCHO_BIND (0.0.0.0),
 CARTUCHO_PORT (8099), CARTUCHO_LANGS (comma list, default "pt-br,pob,pt,por"),
@@ -17,8 +19,10 @@ CARTUCHO_EXTRA_SUBS (~/.local/share/cartucho/subtitles), CARTUCHO_CACHE (~/.cach
 CARTUCHO_JELLYFIN (optional: Jellyfin's data folder, the one with data/library.db and metadata/, read only),
 CARTUCHO_RADARR (optional: Radarr's radarr.db, read only). Radarr fills in titles and TMDB posters for
 movies Jellyfin doesn't have yet; posters then come from TMDB's public image server and are cached.
+CARTUCHO_PREFETCH (seconds between library scans for embedded subtitles to extract ahead of time,
+default 600, 0 turns it off).
 """
-import json, mimetypes, os, re, sqlite3, subprocess, sys, threading, time, urllib.parse
+import json, mimetypes, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 ROOT = os.environ.get("CARTUCHO_MEDIA", "/media/movies")
@@ -30,7 +34,11 @@ VIDEO_EXT = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts")
 JELLYFIN = os.path.expanduser(os.environ.get("CARTUCHO_JELLYFIN", ""))
 RADARR = os.path.expanduser(os.environ.get("CARTUCHO_RADARR", ""))
 LANGS = [l.strip().lower() for l in os.environ.get("CARTUCHO_LANGS", "pt-br,pob,pt,por").split(",") if l.strip()]
+PREFETCH = int(os.environ.get("CARTUCHO_PREFETCH", "600"))
+IDLE_BEFORE_PREFETCH = 120
 _lock = threading.Lock()
+_streams = {"active": 0, "last": 0.0}
+_streams_lock = threading.Lock()
 
 
 def folder_path(name):
@@ -94,21 +102,53 @@ def radarr_items():
         return {}
     if time.time() - _rd["at"] < 60:
         return _rd["items"]
-    items = {}
+    items, langs = {}, {}
     try:
         with sqlite3.connect(f"file:{RADARR}?mode=ro", uri=True, timeout=5) as c:
-            for path, title, year, images in c.execute(
-                    "select m.Path, mm.Title, mm.Year, mm.Images from Movies m "
+            for path, title, year, images, lang in c.execute(
+                    "select m.Path, mm.Title, mm.Year, mm.Images, mm.OriginalLanguage from Movies m "
                     "join MovieMetadata mm on m.MovieMetadataId = mm.Id"):
                 url = next((i.get("remoteUrl") for i in json.loads(images or "[]")
                             if i.get("coverType") == "poster"), None)
                 if url:
                     url = url.replace("/t/p/original/", "/t/p/w342/")
-                items[os.path.basename(path.rstrip("/"))] = (title, year, url)
+                name = os.path.basename(path.rstrip("/"))
+                items[name] = (title, year, url)
+                langs[name] = RADARR_LANGS.get(lang, ())
     except Exception as e:
         sys.stderr.write(f"radarr metadata unavailable: {e}\n")
-    _rd.update(at=time.time(), items=items)
+    _rd.update(at=time.time(), items=items, langs=langs)
     return items
+
+
+# Radarr's Language ids -> ISO 639-2 codes a video file may use for that language (B and T forms).
+RADARR_LANGS = {1: ("eng",), 2: ("fre", "fra"), 3: ("spa",), 4: ("ger", "deu"), 5: ("ita",), 6: ("dan",),
+                7: ("dut", "nld"), 8: ("jpn",), 9: ("ice", "isl"), 10: ("chi", "zho"), 11: ("rus",),
+                12: ("pol",), 13: ("vie",), 14: ("swe",), 15: ("nor", "nob", "nno"), 16: ("fin",),
+                17: ("tur",), 18: ("por",), 19: ("dut", "nld"), 20: ("gre", "ell"), 21: ("kor",),
+                22: ("hun",), 23: ("heb",), 24: ("lit",), 25: ("cze", "ces"), 26: ("hin",),
+                27: ("rum", "ron"), 28: ("tha",), 29: ("bul",), 30: ("por",), 31: ("ara",)}
+
+
+def original_language(folder_name):
+    radarr_items()
+    return _rd.get("langs", {}).get(folder_name, ())
+
+
+def audio_info(folder):
+    video = video_file(folder)
+    if not video:
+        return None
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
+                          "-show_entries", "stream=index:stream_tags=language,title:stream_disposition=default",
+                          "-of", "json", video], capture_output=True, text=True, timeout=60).stdout
+    tracks = [{"lang": (st.get("tags", {}).get("language") or "und").lower(),
+               "title": st.get("tags", {}).get("title") or "",
+               "default": bool(st.get("disposition", {}).get("default"))}
+              for st in json.loads(out or "{}").get("streams", [])]
+    orig = original_language(os.path.basename(folder))
+    pick = next((i for i, t in enumerate(tracks) if t["lang"] in orig), None)
+    return {"original": orig[0] if orig else None, "tracks": tracks, "pick": pick}
 
 
 def movie_info(folder_name):
@@ -191,27 +231,111 @@ def embedded_pt(video):
     return best[1] if best else None
 
 
+def own_srt(folder, video):
+    extra = os.path.join(EXTRA_SUBS, os.path.basename(folder) + ".srt")
+    return extra if os.path.exists(extra) else sidecar_srt(folder, video)
+
+
+def embedded_cache(folder, video):
+    """(cached .vtt path, stream index) for the embedded track in your language, or None."""
+    idx = embedded_pt(video)
+    if idx is None:
+        return None
+    key = re.sub(r"[^\w.-]", "_", os.path.basename(folder)) + f".{idx}.vtt"
+    return os.path.join(CACHE, key), idx
+
+
+def is_fresh(cached, video):
+    return os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(video)
+
+
+def extract(video, idx, cached, background=False):
+    """Writes the track to cached. Reading a text track out of a big file means reading the whole file,
+    which competes with a movie being streamed from the same disk. In the background it runs at idle
+    priority and gives up as soon as a stream starts. Returns True when the file is ready."""
+    os.makedirs(CACHE, exist_ok=True)
+    tmp = cached + ".part"
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", video, "-map", f"0:{idx}", "-f", "webvtt", tmp]
+    if background:
+        cmd = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else []) + cmd
+    proc = subprocess.Popen(cmd)
+    started = time.time()
+    try:
+        while proc.poll() is None:
+            if background and _streams["active"]:
+                proc.kill()
+                return False
+            if time.time() - started > (3600 if background else 600):
+                proc.kill()
+                return False
+            time.sleep(1)
+        if proc.returncode != 0:
+            return False
+        os.replace(tmp, cached)
+        return True
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def subtitle_vtt(folder):
     video = video_file(folder)
     if not video:
         return None
-    extra = os.path.join(EXTRA_SUBS, os.path.basename(folder) + ".srt")
-    srt = extra if os.path.exists(extra) else sidecar_srt(folder, video)
+    srt = own_srt(folder, video)
     if srt:
         with open(srt, encoding="utf-8", errors="replace") as fh:
             return srt_to_vtt(fh.read())
-    idx = embedded_pt(video)
-    if idx is None:
+    emb = embedded_cache(folder, video)
+    if not emb:
         return None
-    os.makedirs(CACHE, exist_ok=True)
-    key = re.sub(r"[^\w.-]", "_", os.path.basename(folder)) + f".{idx}.vtt"
-    cached = os.path.join(CACHE, key)
+    cached, idx = emb
     with _lock:
-        if not (os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(video)):
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-map", f"0:{idx}", "-f", "webvtt", cached],
-                           check=True, timeout=600)
+        if not is_fresh(cached, video) and not extract(video, idx, cached):
+            return None
     with open(cached, encoding="utf-8", errors="replace") as fh:
         return fh.read()
+
+
+def idle():
+    return not _streams["active"] and time.time() - _streams["last"] > IDLE_BEFORE_PREFETCH
+
+
+def prefetch_pass(checked):
+    """Extracts embedded subtitles no one has asked for yet, one movie at a time, only while nothing plays."""
+    for name in sorted(os.listdir(ROOT)):
+        folder = os.path.join(ROOT, name)
+        if not os.path.isdir(folder) or name.startswith("."):
+            continue
+        video = video_file(folder)
+        if not video:
+            continue
+        stamp = (video, os.path.getmtime(video))
+        if checked.get(folder) == stamp or own_srt(folder, video):
+            continue
+        emb = embedded_cache(folder, video)
+        if emb and not is_fresh(emb[0], video):
+            if not idle():
+                return
+            with _lock:
+                ok = is_fresh(emb[0], video) or extract(video, emb[1], emb[0], background=True)
+            if not ok:
+                return
+            print(f"subtitle ready: {name}", flush=True)
+        checked[folder] = stamp
+
+
+def prefetch_loop():
+    checked = {}
+    while True:
+        try:
+            prefetch_pass(checked)
+        except Exception as e:
+            print(f"prefetch: {e}", flush=True)
+        time.sleep(PREFETCH)
 
 
 class H(BaseHTTPRequestHandler):
@@ -262,6 +386,12 @@ class H(BaseHTTPRequestHandler):
                 folder = folder_path(m.group(1))
                 vtt = subtitle_vtt(folder) if folder else None
                 return self._send(200, vtt, "text/vtt; charset=utf-8") if vtt else self._send(404, "no subtitle")
+            m = re.fullmatch(r"/a/(.+)\.json", path)
+            if m:
+                folder = folder_path(m.group(1))
+                info = audio_info(folder) if folder else None
+                return self._send(200, json.dumps(info, ensure_ascii=False), "application/json; charset=utf-8") \
+                    if info else self._send(404, "movie not found")
             m = re.fullmatch(r"/v/(.+)", path)
             if m:
                 folder = folder_path(m.group(1))
@@ -303,19 +433,28 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == "HEAD":
             return
-        with open(video, "rb") as fh:
-            fh.seek(start)
-            left = end - start + 1
-            while left > 0:
-                chunk = fh.read(min(1 << 20, left))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                left -= len(chunk)
+        with _streams_lock:
+            _streams["active"] += 1
+        try:
+            with open(video, "rb") as fh:
+                fh.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = fh.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        finally:
+            with _streams_lock:
+                _streams["active"] -= 1
+                _streams["last"] = time.time()
 
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(BIND, H)
     srv.daemon_threads = True
+    if PREFETCH > 0:
+        threading.Thread(target=prefetch_loop, daemon=True).start()
     print(f"cartucho server on http://{BIND[0]}:{BIND[1]}", flush=True)
     srv.serve_forever()
