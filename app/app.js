@@ -17,7 +17,7 @@
 //              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.4.1';
+  var VERSION = '1.5.0';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
@@ -27,6 +27,7 @@
   var audioInfo = null, audioApplied = false;
   var SORTS = [{ id: 'alpha', label: 'A to Z' }, { id: 'added', label: 'Recently added' },
                { id: 'released', label: 'Release date' }, { id: 'rating', label: 'IMDb rating' }];
+  var shelf = null, shelfY = 0, PEEK = 90;
   var sortBtn = $('sortbtn'), sortMenu = $('sortmenu'), sortFocus = false, sortIdx = 0;
   var subBase = null, subList = null, subCurrent = null, subMenuIdx = 0, menu = $('submenu');
   var movies = [], focusIdx = 0, fromList = false, retryTimer = null, choiceIdx = 0, choiceMovie = -1;
@@ -301,9 +302,9 @@
   function setSortFocus(on) {
     sortFocus = on;
     sortBtn.className = on ? 'focus' : '';
-    var items = library.children;
+    var items = cards();
     for (var k = 0; k < items.length; k++) items[k].className = !on && k === focusIdx ? 'card focus' : 'card';
-    if (on) library.scrollTop = 0;
+    if (on) scrollShelf(0);
   }
   function openSortMenu() {
     sortMenu.innerHTML = '';
@@ -364,7 +365,12 @@
 
   function drawLibrary() {
     library.innerHTML = '';
+    shelf = null;
     if (!movies.length) { library.textContent = 'No movies found'; return; }
+    shelf = document.createElement('div');
+    shelf.id = 'shelf';
+    library.appendChild(shelf);
+    shelfY = 0;
     var server = getServer();
     for (var i = 0; i < movies.length; i++) {
       var m = movies[i], card = document.createElement('div'), art = document.createElement('div');
@@ -394,28 +400,44 @@
         card.addEventListener('mouseover', function () { setFocus(idx); });
         card.addEventListener('click', function () { pickMovie(idx); });
       })(i);
-      library.appendChild(card);
+      shelf.appendChild(card);
     }
+    var foot = document.createElement('div');  // after the last row, seen only when scrolled to the end
+    foot.className = 'foot';
+    foot.textContent = 'Cartucho ' + VERSION;
+    shelf.appendChild(foot);
     setFocus(focusIdx);
   }
 
+  function cards() { return shelf ? shelf.querySelectorAll('.card') : []; }
+  // Rows slide instead of jumping. The row below the focused one shows a strip of its posters, so it's
+  // clear there's more.
+  function scrollShelf(y) {
+    if (!shelf) return;
+    var max = Math.max(0, shelf.offsetHeight - library.clientHeight);
+    shelfY = Math.max(0, Math.min(max, y));
+    var t = 'translateY(' + (-shelfY) + 'px)';
+    shelf.style.webkitTransform = t;
+    shelf.style.transform = t;
+  }
   function columns() {
-    var items = library.children, n = 1;
+    var items = cards(), n = 1;
     while (n < items.length && items[n].offsetTop === items[0].offsetTop) n++;
     return n;
   }
 
   function setFocus(i) {
-    var items = library.children;
+    var items = cards();
     if (!items.length) return;
     focusIdx = Math.max(0, Math.min(items.length - 1, i));
     sortFocus = false;
     sortBtn.className = '';
     for (var k = 0; k < items.length; k++) items[k].className = k === focusIdx ? 'card focus' : 'card';
     var el = items[focusIdx];
-    if (el.offsetTop < library.scrollTop) library.scrollTop = el.offsetTop;
-    else if (el.offsetTop + el.offsetHeight > library.scrollTop + library.clientHeight)
-      library.scrollTop = el.offsetTop + el.offsetHeight - library.clientHeight;
+    var last = focusIdx >= items.length - columns();
+    if (el.offsetTop < shelfY + 12) scrollShelf(el.offsetTop - 12);
+    else if (el.offsetTop + el.offsetHeight > shelfY + library.clientHeight - (last ? 0 : PEEK))
+      scrollShelf(last ? shelf.offsetHeight : el.offsetTop + el.offsetHeight - library.clientHeight + PEEK);
   }
 
   // A movie stopped halfway asks whether to resume or start over.
@@ -675,7 +697,7 @@
 
   document.addEventListener('visibilitychange', function () { if (document.hidden) savePosition(true); });
   document.addEventListener('webOSRelaunch', function (e) { handleLaunch(e.detail); });
-  $('version').textContent = 'Version ' + VERSION;
+  $('version').textContent = 'Version ' + VERSION;  // on the help screen
   sortBtn.addEventListener('click', function () { setSortFocus(true); openSortMenu(); });
   sortBtn.addEventListener('mouseover', function () { if (!sortMenuOpen()) setSortFocus(true); });
   loadConfig(function () {
