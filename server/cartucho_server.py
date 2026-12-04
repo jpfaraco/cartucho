@@ -38,7 +38,8 @@ RADARR = os.path.expanduser(os.environ.get("CARTUCHO_RADARR", ""))
 LANGS = [l.strip().lower() for l in os.environ.get("CARTUCHO_LANGS", "pt-br,pob,pt,por").split(",") if l.strip()]
 PREFETCH = int(os.environ.get("CARTUCHO_PREFETCH", "600"))
 IDLE_BEFORE_PREFETCH = 120
-_lock = threading.Lock()
+_lock = threading.Lock()  # subtitle extraction
+_poster_lock = threading.Lock()
 _streams = {"active": 0, "last": 0.0}
 _streams_lock = threading.Lock()
 
@@ -228,7 +229,7 @@ def library():
         j, r = jf_extra.get(d, {}), rd_extra.get(d, {})
         added = j.get("added") or r.get("added") or time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(os.path.getmtime(video)))
         released = j.get("released") or r.get("released") or (f"{year}-01-01" if year else None)
-        out.append({"folder": d, "title": title, "year": year, "poster": bool(poster), "added": added,
+        out.append({"folder": d, "title": title, "year": year, "poster": bool(poster or local_poster(d)), "added": added,
                     "released": released, "imdb": j.get("imdb") or r.get("imdb"), "rating": r.get("rating")})
     ratings = imdb_ratings([m["imdb"] for m in out if m["imdb"]])
     for m in out:
@@ -237,14 +238,26 @@ def library():
     return out
 
 
+LOCAL_POSTERS = ("poster.jpg", "poster.png", "folder.jpg", "folder.png", "cover.jpg", "cover.png")
+
+
+def local_poster(folder_name):
+    """A poster you put in the movie's folder wins over Jellyfin's and Radarr's (Jellyfin and Plex read it too)."""
+    for f in LOCAL_POSTERS:
+        p = os.path.join(ROOT, folder_name, f)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 def poster_jpg(folder_name):
-    src = movie_info(folder_name)[2]
+    src = local_poster(folder_name) or movie_info(folder_name)[2]
     if not src:
         return None
     os.makedirs(os.path.join(CACHE, "posters"), exist_ok=True)
     cached = os.path.join(CACHE, "posters", re.sub(r"[^\w.-]", "_", folder_name) + ".jpg")
     remote = src.startswith("https://")
-    with _lock:
+    with _poster_lock:
         stale = not os.path.exists(cached) or (not remote and os.path.getmtime(cached) < os.path.getmtime(src))
         if stale:
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", "scale=300:-2", "-q:v", "4", cached],
@@ -584,6 +597,7 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(BIND, H)
     srv.daemon_threads = True
+    threading.Thread(target=library, daemon=True).start()  # warm the metadata caches before the TV asks
     if PREFETCH > 0:
         threading.Thread(target=prefetch_loop, daemon=True).start()
     print(f"cartucho server on http://{BIND[0]}:{BIND[1]}", flush=True)

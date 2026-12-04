@@ -128,6 +128,7 @@ CARTUCHO_MEDIA=/media/movies CARTUCHO_BIND=192.168.1.10 CARTUCHO_LANGS=pt-br,pt,
 ```
 
 - `GET /movies` returns the list of folders.
+- `GET /p/<folder>.jpg` returns the poster: a `poster.jpg` (or `folder.jpg`, `cover.jpg`) in the movie's folder wins over Jellyfin's and Radarr's.
 - `GET /library` returns the movies with title, year, when each was added, release date and IMDb rating. Dates
   come from Jellyfin or Radarr, and ratings from IMDb's public ratings file (downloaded once a day, `CARTUCHO_IMDB=0` turns it off).
 - `GET /v/<folder>` returns the biggest video file in that folder.

@@ -17,7 +17,7 @@
 //              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.4.0';
+  var VERSION = '1.4.1';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
@@ -129,7 +129,8 @@
     for (var i = 0; i < subList.length; i++) {
       var o = document.createElement('div');
       o.className = 'opt';
-      o.textContent = (subList[i].id === subCurrent ? '\u2713 ' : '') + subList[i].label;
+      if (subList[i].id === subCurrent) o.appendChild(dot());
+      o.appendChild(document.createTextNode(subList[i].label));
       if (subList[i].id === subCurrent) subMenuIdx = i;
       (function (idx) {
         o.addEventListener('mouseover', function () { setSubFocus(idx); });
@@ -141,6 +142,7 @@
     menu.style.display = 'block';
     setSubFocus(subMenuIdx);
   }
+  function dot() { var d = document.createElement('span'); d.className = 'dot'; return d; }  // marks the current choice
   function subMenuOpen() { return menu.style.display === 'block'; }
   function closeSubMenu() { menu.style.display = 'none'; }
   function setSubFocus(i) {
@@ -290,7 +292,10 @@
       };
     }
     list.sort(by === 'alpha' ? function (a, b) { return a.order - b.order; } : desc(by));
-    sortBtn.textContent = 'Sort: ' + sortLabel(by) + ' \u25BE';
+    sortBtn.textContent = 'Sort: ' + sortLabel(by);
+    var arrow = document.createElement('span');  // drawn with CSS: the TV font has no arrow glyph
+    arrow.className = 'arrow';
+    sortBtn.appendChild(arrow);
     return list;
   }
   function setSortFocus(on) {
@@ -306,7 +311,8 @@
     for (var i = 0; i < SORTS.length; i++) {
       var o = document.createElement('div');
       o.className = 'opt';
-      o.textContent = (SORTS[i].id === cur ? '\u2713 ' : '') + SORTS[i].label;
+      if (SORTS[i].id === cur) o.appendChild(dot());
+      o.appendChild(document.createTextNode(SORTS[i].label));
       if (SORTS[i].id === cur) sortIdx = i;
       (function (idx) {
         o.addEventListener('mouseover', function () { setSortIdx(idx); });
