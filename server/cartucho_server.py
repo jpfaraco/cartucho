@@ -10,6 +10,8 @@ GET /p/<folder>.jpg     -> the movie's poster, scaled down for the TV
 GET /v/<folder>         -> the folder's largest video file (HTTP Range supported)
 GET /s/<folder>.vtt     -> subtitle as WebVTT, in the first language of CARTUCHO_LANGS found:
                            <EXTRA_SUBS>/<folder>.srt, then a sidecar .srt, then an embedded text track
+GET /subs/<folder>.json -> {tracks: [{id, label}], default}: every subtitle the movie has, your languages first
+GET /s/<folder>.vtt?t=<id> -> that one
 GET /a/<folder>.json    -> {original, tracks: [{lang, title, default}], pick}: the movie's audio tracks and
                            the one in its original language (from Radarr), so the app can skip a dubbed default
 
@@ -216,18 +218,33 @@ def sidecar_srt(folder, video):
     return os.path.join(folder, srts[0]) if srts else None
 
 
+TEXT_SUBS = ("subrip", "ass", "ssa", "mov_text", "webvtt")
+LANG_NAMES = {"por": "Portuguese", "pt": "Portuguese", "pt-br": "Portuguese (Brazil)", "pob": "Portuguese (Brazil)",
+              "eng": "English", "en": "English", "spa": "Spanish", "es": "Spanish", "fre": "French",
+              "fra": "French", "fr": "French", "ger": "German", "deu": "German", "de": "German",
+              "ita": "Italian", "it": "Italian", "jpn": "Japanese", "ja": "Japanese", "kor": "Korean",
+              "chi": "Chinese", "zho": "Chinese", "rus": "Russian", "pol": "Polish", "dut": "Dutch",
+              "nld": "Dutch", "swe": "Swedish", "dan": "Danish", "nor": "Norwegian", "fin": "Finnish",
+              "ara": "Arabic", "heb": "Hebrew", "hin": "Hindi", "tur": "Turkish", "gre": "Greek",
+              "ell": "Greek", "cze": "Czech", "ces": "Czech", "hun": "Hungarian", "rum": "Romanian",
+              "ron": "Romanian", "ukr": "Ukrainian", "tha": "Thai", "vie": "Vietnamese", "ind": "Indonesian"}
+
+
+def embedded_tracks(video):
+    """[(stream index, language, title)] for the text subtitle tracks inside the video."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s",
+                          "-show_entries", "stream=index,codec_name:stream_tags=language,title",
+                          "-of", "json", video], capture_output=True, text=True, timeout=60).stdout
+    return [(st["index"], (st.get("tags", {}).get("language") or "").lower(), st.get("tags", {}).get("title") or "")
+            for st in json.loads(out or "{}").get("streams", []) if st.get("codec_name") in TEXT_SUBS]
+
+
 def embedded_pt(video):
     """Index of an embedded text subtitle stream in the preferred language, or None."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s",
-                          "-show_entries", "stream=index,codec_name:stream_tags=language",
-                          "-of", "json", video], capture_output=True, text=True, timeout=60).stdout
     best = None
-    for s in json.loads(out or "{}").get("streams", []):
-        lang = (s.get("tags", {}).get("language") or "").lower()
-        if lang in LANGS and s.get("codec_name") in ("subrip", "ass", "ssa", "mov_text", "webvtt"):
-            rank = LANGS.index(lang)
-            if best is None or rank < best[0]:
-                best = (rank, s["index"])
+    for idx, lang, _ in embedded_tracks(video):
+        if lang in LANGS and (best is None or LANGS.index(lang) < best[0]):
+            best = (LANGS.index(lang), idx)
     return best[1] if best else None
 
 
@@ -236,26 +253,22 @@ def own_srt(folder, video):
     return extra if os.path.exists(extra) else sidecar_srt(folder, video)
 
 
-def embedded_cache(folder, video):
-    """(cached .vtt path, stream index) for the embedded track in your language, or None."""
-    idx = embedded_pt(video)
-    if idx is None:
-        return None
-    key = re.sub(r"[^\w.-]", "_", os.path.basename(folder)) + f".{idx}.vtt"
-    return os.path.join(CACHE, key), idx
+def cache_path(folder, idx):
+    return os.path.join(CACHE, re.sub(r"[^\w.-]", "_", os.path.basename(folder)) + f".{idx}.vtt")
 
 
 def is_fresh(cached, video):
     return os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(video)
 
 
-def extract(video, idx, cached, background=False):
-    """Writes the track to cached. Reading a text track out of a big file means reading the whole file,
-    which competes with a movie being streamed from the same disk. In the background it runs at idle
-    priority and gives up as soon as a stream starts. Returns True when the file is ready."""
+def extract(video, pairs, background=False):
+    """Writes each (stream index, cached path) in one read of the file. Reading text tracks out of a big
+    file means reading all of it, which competes with a movie being streamed from the same disk. In the
+    background it runs at idle priority and gives up as soon as a stream starts. True when all are ready."""
     os.makedirs(CACHE, exist_ok=True)
-    tmp = cached + ".part"
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", video, "-map", f"0:{idx}", "-f", "webvtt", tmp]
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", video]
+    for idx, cached in pairs:
+        cmd += ["-map", f"0:{idx}", "-f", "webvtt", cached + ".part"]
     if background:
         cmd = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else []) + cmd
     proc = subprocess.Popen(cmd)
@@ -263,41 +276,85 @@ def extract(video, idx, cached, background=False):
     try:
         while proc.poll() is None:
             if background and _streams["active"]:
-                proc.kill()
                 return False
-            if time.time() - started > (3600 if background else 600):
-                proc.kill()
+            if time.time() - started > (3600 if background else 900):
                 return False
             time.sleep(1)
         if proc.returncode != 0:
             return False
-        os.replace(tmp, cached)
+        for _, cached in pairs:
+            os.replace(cached + ".part", cached)
         return True
     finally:
         if proc.poll() is None:
             proc.kill()
         proc.wait()
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        for _, cached in pairs:
+            if os.path.exists(cached + ".part"):
+                os.remove(cached + ".part")
 
 
-def subtitle_vtt(folder):
+def read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def subtitle_list(folder):
+    """{tracks: [{id, label}], default: id}: every subtitle the movie has, your languages first.
+    Ids: "x" (added by you in EXTRA_SUBS), "f:<file name>" (an .srt next to the video), "e:<stream index>"."""
     video = video_file(folder)
     if not video:
         return None
+    first, rest = [], []
+    extra = os.path.join(EXTRA_SUBS, os.path.basename(folder) + ".srt")
+    if os.path.exists(extra):
+        first.append({"id": "x", "label": "Added subtitle"})
+    base = os.path.splitext(os.path.basename(video))[0]
+    for f in sorted(os.listdir(folder)):
+        if f.lower().endswith(".srt"):
+            tag = f[len(base):-4].strip(".") if f.startswith(base) else f[:-4]
+            lang = tag.split(".")[0].lower() if tag else ""
+            item = {"id": "f:" + f, "label": LANG_NAMES.get(lang, tag or "Subtitle file")}
+            (first if not lang or lang in LANGS else rest).append(item)
+    for idx, lang, title in embedded_tracks(video):
+        item = {"id": f"e:{idx}", "label": title or LANG_NAMES.get(lang, lang or f"Track {idx}")}
+        (first if lang in LANGS else rest).append(item)
+    tracks = first + rest
     srt = own_srt(folder, video)
     if srt:
-        with open(srt, encoding="utf-8", errors="replace") as fh:
-            return srt_to_vtt(fh.read())
-    emb = embedded_cache(folder, video)
-    if not emb:
+        default = "x" if srt == extra else "f:" + os.path.basename(srt)
+    else:
+        idx = embedded_pt(video)
+        default = f"e:{idx}" if idx is not None else None
+    return {"tracks": tracks, "default": default}
+
+
+def subtitle_vtt(folder, track=None):
+    """The subtitle as WebVTT: the given track id from subtitle_list, or the default one."""
+    video = video_file(folder)
+    if not video:
         return None
-    cached, idx = emb
-    with _lock:
-        if not is_fresh(cached, video) and not extract(video, idx, cached):
+    if not track:
+        track = (subtitle_list(folder) or {}).get("default")
+    if not track:
+        return None
+    if track == "x":
+        path = os.path.join(EXTRA_SUBS, os.path.basename(folder) + ".srt")
+        return srt_to_vtt(read_text(path)) if os.path.exists(path) else None
+    if track.startswith("f:"):
+        name = track[2:]
+        if "/" in name or not name.lower().endswith(".srt") or not os.path.exists(os.path.join(folder, name)):
             return None
-    with open(cached, encoding="utf-8", errors="replace") as fh:
-        return fh.read()
+        return srt_to_vtt(read_text(os.path.join(folder, name)))
+    m = re.fullmatch(r"e:(\d+)", track)
+    if not m or int(m.group(1)) not in [t[0] for t in embedded_tracks(video)]:
+        return None
+    idx = int(m.group(1))
+    cached = cache_path(folder, idx)
+    with _lock:
+        if not is_fresh(cached, video) and not extract(video, [(idx, cached)]):
+            return None
+    return read_text(cached)
 
 
 def idle():
@@ -305,7 +362,8 @@ def idle():
 
 
 def prefetch_pass(checked):
-    """Extracts embedded subtitles no one has asked for yet, one movie at a time, only while nothing plays."""
+    """Extracts the subtitle tracks inside each video ahead of time, one movie at a time, only while nothing
+    plays, so picking any of them later is instant."""
     for name in sorted(os.listdir(ROOT)):
         folder = os.path.join(ROOT, name)
         if not os.path.isdir(folder) or name.startswith("."):
@@ -314,17 +372,19 @@ def prefetch_pass(checked):
         if not video:
             continue
         stamp = (video, os.path.getmtime(video))
-        if checked.get(folder) == stamp or own_srt(folder, video):
+        if checked.get(folder) == stamp:
             continue
-        emb = embedded_cache(folder, video)
-        if emb and not is_fresh(emb[0], video):
+        missing = [(idx, cache_path(folder, idx)) for idx, _, _ in embedded_tracks(video)]
+        missing = [(i, c) for i, c in missing if not is_fresh(c, video)]
+        if missing:
             if not idle():
                 return
             with _lock:
-                ok = is_fresh(emb[0], video) or extract(video, emb[1], emb[0], background=True)
+                missing = [(i, c) for i, c in missing if not is_fresh(c, video)]
+                ok = not missing or extract(video, missing, background=True)
             if not ok:
                 return
-            print(f"subtitle ready: {name}", flush=True)
+            print(f"subtitles ready: {name} ({len(missing)})", flush=True)
         checked[folder] = stamp
 
 
@@ -381,10 +441,17 @@ class H(BaseHTTPRequestHandler):
                 name = urllib.parse.unquote(m.group(1))
                 jpg = poster_jpg(name) if folder_path(name) else None
                 return self._send(200, jpg, "image/jpeg") if jpg else self._send(404, "no poster")
+            m = re.fullmatch(r"/subs/(.+)\.json", path)
+            if m:
+                folder = folder_path(m.group(1))
+                info = subtitle_list(folder) if folder else None
+                return self._send(200, json.dumps(info, ensure_ascii=False), "application/json; charset=utf-8") \
+                    if info else self._send(404, "movie not found")
             m = re.fullmatch(r"/s/(.+)\.vtt", path)
             if m:
                 folder = folder_path(m.group(1))
-                vtt = subtitle_vtt(folder) if folder else None
+                track = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("t", [None])[0]
+                vtt = subtitle_vtt(folder, track) if folder else None
                 return self._send(200, vtt, "text/vtt; charset=utf-8") if vtt else self._send(404, "no subtitle")
             m = re.fullmatch(r"/a/(.+)\.json", path)
             if m:

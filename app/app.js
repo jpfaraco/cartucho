@@ -17,7 +17,7 @@
 //              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
@@ -25,6 +25,7 @@
   var library = $('library'), help = $('help'), choice = $('choice');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
   var audioInfo = null, audioApplied = false;
+  var subBase = null, subList = null, subCurrent = null, subMenuIdx = 0, menu = $('submenu');
   var movies = [], focusIdx = 0, fromList = false, retryTimer = null, choiceIdx = 0, choiceMovie = -1;
 
   function showNotice(text, detail) {
@@ -71,13 +72,99 @@
     return list;
   }
 
-  function loadSubtitle(url) {
+  function loadSubtitle(url, done) {
     cues = []; cueIdx = -1; subEl.innerHTML = '';
     if (!url) return;
     var xhr = new XMLHttpRequest();
     xhr.open('GET', url);
-    xhr.onload = function () { if (xhr.status === 200) { cues = parseSubtitles(xhr.responseText); drawSubtitle(); } };
+    xhr.onload = function () {
+      if (xhr.status === 200) { cues = parseSubtitles(xhr.responseText); drawSubtitle(); }
+      if (done) done(xhr.status === 200);
+    };
+    xhr.onerror = function () { if (done) done(false); };
     xhr.send();
+  }
+
+  // Subtitle menu (blue button): every subtitle the server has for this movie, plus Off.
+  // The choice is remembered per movie. Only works with a Cartucho server subtitle URL.
+  function subStoreKey() { return 'sub:' + (current ? current.url : ''); }
+  function setupSubtitles(p) {
+    subList = null; subCurrent = null;
+    var m = /^(.*)\/s\/([^\/?#]+)\.vtt$/.exec(p.subtitle || '');
+    subBase = m ? { server: m[1], folder: m[2] } : null;
+    var saved = null;
+    try { saved = localStorage.getItem(subStoreKey()); } catch (e) {}
+    if (subBase && saved === 'off') { subCurrent = 'off'; return; }
+    if (subBase && saved) { subCurrent = saved; loadSubtitle(subUrl(saved)); return; }
+    loadSubtitle(p.subtitle);
+  }
+  function subUrl(id) { return subBase.server + '/s/' + subBase.folder + '.vtt?t=' + encodeURIComponent(id); }
+  function openSubMenu() {
+    if (!subBase) { flash('This video has no subtitle list'); return; }
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', subBase.server + '/subs/' + subBase.folder + '.json');
+    xhr.onload = function () {
+      var info = null;
+      try { info = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status !== 200 || !info) { flash('Could not get the subtitle list'); return; }
+      subList = [{ id: 'off', label: 'Off' }].concat(info.tracks || []);
+      if (subCurrent === null) subCurrent = info['default'] || 'off';
+      drawSubMenu();
+    };
+    xhr.onerror = function () { flash('Could not get the subtitle list'); };
+    xhr.send();
+  }
+  function drawSubMenu() {
+    menu.innerHTML = '';
+    var h = document.createElement('div');
+    h.className = 'title';
+    h.textContent = 'Subtitles';
+    menu.appendChild(h);
+    var list = document.createElement('div');
+    list.className = 'list';
+    subMenuIdx = 0;
+    for (var i = 0; i < subList.length; i++) {
+      var o = document.createElement('div');
+      o.className = 'opt';
+      o.textContent = (subList[i].id === subCurrent ? '\u2713 ' : '') + subList[i].label;
+      if (subList[i].id === subCurrent) subMenuIdx = i;
+      (function (idx) {
+        o.addEventListener('mouseover', function () { setSubFocus(idx); });
+        o.addEventListener('click', function () { pickSub(idx); });
+      })(i);
+      list.appendChild(o);
+    }
+    menu.appendChild(list);
+    menu.style.display = 'block';
+    setSubFocus(subMenuIdx);
+  }
+  function subMenuOpen() { return menu.style.display === 'block'; }
+  function closeSubMenu() { menu.style.display = 'none'; }
+  function setSubFocus(i) {
+    var opts = menu.querySelectorAll('.opt');
+    subMenuIdx = Math.max(0, Math.min(opts.length - 1, i));
+    for (var k = 0; k < opts.length; k++) opts[k].className = k === subMenuIdx ? 'opt focus' : 'opt';
+    var el = opts[subMenuIdx], list = el && el.parentNode;
+    if (list) {
+      if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop;
+      else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight)
+        list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight;
+    }
+  }
+  function pickSub(i) {
+    var item = subList[i];
+    closeSubMenu();
+    if (!item) return;
+    subCurrent = item.id;
+    try { localStorage.setItem(subStoreKey(), item.id); } catch (e) {}
+    if (item.id === 'off') { loadSubtitle(null); flash('Subtitles off'); return; }
+    flash('Loading subtitle: ' + item.label, true);
+    loadSubtitle(subUrl(item.id), function (ok) { flash(ok ? 'Subtitle: ' + item.label : 'Could not load this subtitle'); });
+  }
+  function flash(text, keep) {
+    showNotice(text);
+    holdNotice = Date.now() + (keep ? 600000 : 3000);
+    if (!keep) setTimeout(function () { if (Date.now() >= holdNotice) hideNotice(); }, 3000);
   }
 
   function drawSubtitle() {
@@ -351,7 +438,8 @@
     current = { url: p.url, title: p.title || '' };
     home.style.display = 'none';
     showNotice(p.title ? 'Loading ' + p.title : 'Loading');
-    loadSubtitle(p.subtitle);
+    closeSubMenu();
+    setupSubtitles(p);
     loadAudio(audioUrl(p));
     var start = typeof p.start === 'number' ? p.start : (p.resume === false ? 0 : savedPosition(p.url));
     pendingSeek = start > 0 ? start : null;
@@ -430,6 +518,17 @@
 
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode;
+    if (subMenuOpen()) {
+      if (k === 38) setSubFocus(subMenuIdx - 1);
+      else if (k === 40) setSubFocus(subMenuIdx + 1);
+      else if (k === 33) setSubFocus(subMenuIdx - 8);
+      else if (k === 34) setSubFocus(subMenuIdx + 8);
+      else if (k === 13) pickSub(subMenuIdx);
+      else if (k === 461 || k === 8 || k === 406) closeSubMenu();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (choiceMovie >= 0) {
       if (k === 38) setChoice(choiceIdx - 1);
       else if (k === 40) setChoice(choiceIdx + 1);
@@ -470,6 +569,8 @@
       showOsd();
     } else if (k === 405) {                              // Yellow: next audio track
       nextAudio();
+    } else if (k === 406) {                              // Blue: subtitle menu
+      openSubMenu();
     } else if (k === 461 || k === 413 || k === 8) {      // Back, Stop
       stopAndClose();
     } else {

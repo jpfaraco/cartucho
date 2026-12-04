@@ -22,7 +22,8 @@ has that automation.
 - Plays the audio track in the movie's original language when the server knows it (from Radarr),
   even if the file marks a dubbed track as default.
 - Remote: OK pauses or plays, Left and Right skip 10 seconds, Rewind and Fast-forward skip 30
-  seconds, Up and Down show the position, the yellow button switches the audio track, and Back closes the app. Clicking with the Magic Remote
+  seconds, Up and Down show the position, the yellow button switches the audio track, the blue button opens
+  the subtitle list (any subtitle the server finds for the movie, or Off, remembered per movie), and Back closes the app. Clicking with the Magic Remote
   pointer pauses or plays.
 - Has an optional small media server for folder-per-movie libraries. It serves the original
   files and finds the subtitle in your language: a separate `.srt` file, a subtitle track inside
@@ -127,12 +128,13 @@ CARTUCHO_MEDIA=/media/movies CARTUCHO_BIND=192.168.1.10 CARTUCHO_LANGS=pt-br,pt,
 - `GET /movies` returns the list of folders.
 - `GET /v/<folder>` returns the biggest video file in that folder.
 - `GET /s/<folder>.vtt` returns the subtitle in the first language from `CARTUCHO_LANGS` that it finds. It looks first in `CARTUCHO_EXTRA_SUBS/<folder>.srt`, then for a `.srt` file next to the video, then for a subtitle track inside the video.
+- `GET /subs/<folder>.json` lists every subtitle the movie has, your languages first, and `GET /s/<folder>.vtt?t=<id>` returns one of them.
 - `GET /a/<folder>.json` lists the audio tracks and says which one is in the movie's original language (needs `CARTUCHO_RADARR`).
 
 Taking a subtitle track out of a video means reading the whole file, which for a 4K movie takes
 minutes and competes with whatever is playing from the same disk. So the server does it ahead of
 time in the background: every `CARTUCHO_PREFETCH` seconds (600 by default, 0 turns it off) it looks
-for movies whose track isn't cached yet and extracts them one at a time, at idle priority, only
+for movies whose subtitle tracks aren't cached yet and extracts all of a movie's tracks in one read, at idle priority, only
 after two minutes with nothing playing. If a movie starts playing it stops and tries again later.
 
 It has no authentication. Bind it to your LAN address and never expose it to the internet.
