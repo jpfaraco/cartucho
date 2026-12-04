@@ -17,7 +17,7 @@
 //              the app without a url shows the server's movie list.
 (function () {
   'use strict';
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var RESUME_MIN = 60, RESUME_TAIL = 300, SAVE_EVERY = 10;
   var $ = function (id) { return document.getElementById(id); };
   var video = $('video'), subEl = $('subtitle'), notice = $('notice'), home = $('home');
@@ -25,6 +25,9 @@
   var library = $('library'), help = $('help'), choice = $('choice');
   var cues = [], cueIdx = -1, osdTimer = null, current = null, lastSave = 0, pendingSeek = null, holdNotice = 0;
   var audioInfo = null, audioApplied = false;
+  var SORTS = [{ id: 'alpha', label: 'A to Z' }, { id: 'added', label: 'Recently added' },
+               { id: 'released', label: 'Release date' }, { id: 'rating', label: 'IMDb rating' }];
+  var sortBtn = $('sortbtn'), sortMenu = $('sortmenu'), sortFocus = false, sortIdx = 0;
   var subBase = null, subList = null, subCurrent = null, subMenuIdx = 0, menu = $('submenu');
   var movies = [], focusIdx = 0, fromList = false, retryTimer = null, choiceIdx = 0, choiceMovie = -1;
 
@@ -266,13 +269,76 @@
     xhr.send();
   }
 
+  // Library order, chosen with the button at the top right and remembered.
+  function getSort() {
+    var v = null;
+    try { v = localStorage.getItem('sort'); } catch (e) {}
+    for (var i = 0; i < SORTS.length; i++) if (SORTS[i].id === v) return v;
+    return 'alpha';
+  }
+  function sortLabel(id) { for (var i = 0; i < SORTS.length; i++) if (SORTS[i].id === id) return SORTS[i].label; return ''; }
+  function sortMovies(list) {
+    var by = getSort();
+    for (var i = 0; i < list.length; i++) if (list[i].order == null) list[i].order = i;  // server order is A to Z
+    function desc(field) {
+      return function (a, b) {
+        var x = a[field], y = b[field];
+        if (x == null && y == null) return a.order - b.order;
+        if (x == null) return 1;
+        if (y == null) return -1;
+        return x < y ? 1 : x > y ? -1 : a.order - b.order;
+      };
+    }
+    list.sort(by === 'alpha' ? function (a, b) { return a.order - b.order; } : desc(by));
+    sortBtn.textContent = 'Sort: ' + sortLabel(by) + ' \u25BE';
+    return list;
+  }
+  function setSortFocus(on) {
+    sortFocus = on;
+    sortBtn.className = on ? 'focus' : '';
+    var items = library.children;
+    for (var k = 0; k < items.length; k++) items[k].className = !on && k === focusIdx ? 'card focus' : 'card';
+    if (on) library.scrollTop = 0;
+  }
+  function openSortMenu() {
+    sortMenu.innerHTML = '';
+    var cur = getSort();
+    for (var i = 0; i < SORTS.length; i++) {
+      var o = document.createElement('div');
+      o.className = 'opt';
+      o.textContent = (SORTS[i].id === cur ? '\u2713 ' : '') + SORTS[i].label;
+      if (SORTS[i].id === cur) sortIdx = i;
+      (function (idx) {
+        o.addEventListener('mouseover', function () { setSortIdx(idx); });
+        o.addEventListener('click', function () { pickSort(idx); });
+      })(i);
+      sortMenu.appendChild(o);
+    }
+    sortMenu.style.display = 'block';
+    setSortIdx(sortIdx);
+  }
+  function sortMenuOpen() { return sortMenu.style.display === 'block'; }
+  function setSortIdx(i) {
+    var opts = sortMenu.children;
+    sortIdx = Math.max(0, Math.min(opts.length - 1, i));
+    for (var k = 0; k < opts.length; k++) opts[k].className = k === sortIdx ? 'opt focus' : 'opt';
+  }
+  function pickSort(i) {
+    sortMenu.style.display = 'none';
+    try { localStorage.setItem('sort', SORTS[i].id); } catch (e) {}
+    movies = sortMovies(movies);
+    focusIdx = 0;
+    drawLibrary();
+    setSortFocus(false);
+  }
+
   function showHome() {
     hideNotice();
     osd.style.display = 'none';
     subEl.innerHTML = '';
     home.style.display = 'block';
     var server = getServer();
-    if (!server) { library.style.display = 'none'; help.style.display = 'block'; return; }
+    if (!server) { library.style.display = 'none'; sortBtn.style.display = 'none'; help.style.display = 'block'; return; }
     help.style.display = 'none';
     library.style.display = 'block';
     fetchLibrary(server, function (list) {
@@ -283,8 +349,10 @@
         retryTimer = setTimeout(function () { if (!current && home.style.display === 'block') showHome(); }, 3000);
         return;
       }
-      movies = list;
+      movies = sortMovies(list);
+      sortBtn.style.display = 'block';
       drawLibrary();
+      if (sortFocus) setSortFocus(true);
     });
   }
 
@@ -335,6 +403,8 @@
     var items = library.children;
     if (!items.length) return;
     focusIdx = Math.max(0, Math.min(items.length - 1, i));
+    sortFocus = false;
+    sortBtn.className = '';
     for (var k = 0; k < items.length; k++) items[k].className = k === focusIdx ? 'card focus' : 'card';
     var el = items[focusIdx];
     if (el.offsetTop < library.scrollTop) library.scrollTop = el.offsetTop;
@@ -546,7 +616,25 @@
       return;
     }
     if (libraryActive() && !movies.length && (k === 13 || k === 415)) { showHome(); e.preventDefault(); return; }
+    if (sortMenuOpen()) {
+      if (k === 38) setSortIdx(sortIdx - 1);
+      else if (k === 40) setSortIdx(sortIdx + 1);
+      else if (k === 13 || k === 415) pickSort(sortIdx);
+      else if (k === 461 || k === 8) sortMenu.style.display = 'none';
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (libraryActive() && movies.length && sortFocus) {
+      if (k === 40 || k === 34) setSortFocus(false);              // Down: back to the movies
+      else if (k === 13) openSortMenu();
+      else if (k === 461 || k === 8) stopAndClose(true);
+      else if (k !== 37 && k !== 38 && k !== 39) return;
+      e.preventDefault();
+      return;
+    }
     if (libraryActive() && movies.length) {
+      if ((k === 38 || k === 33) && focusIdx < columns()) { setSortFocus(true); e.preventDefault(); return; }  // Up from the first row
       if (k === 37) setFocus(focusIdx - 1);                       // Left
       else if (k === 39) setFocus(focusIdx + 1);                  // Right
       else if (k === 38 || k === 33) setFocus(focusIdx - columns()); // Up, Channel up
@@ -582,6 +670,8 @@
   document.addEventListener('visibilitychange', function () { if (document.hidden) savePosition(true); });
   document.addEventListener('webOSRelaunch', function (e) { handleLaunch(e.detail); });
   $('version').textContent = 'Version ' + VERSION;
+  sortBtn.addEventListener('click', function () { setSortFocus(true); openSortMenu(); });
+  sortBtn.addEventListener('mouseover', function () { if (!sortMenuOpen()) setSortFocus(true); });
   loadConfig(function () {
     handleLaunch(window.PalmSystem ? window.PalmSystem.launchParams
       : (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null));

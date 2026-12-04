@@ -4,7 +4,7 @@ per movie (Jellyfin/Plex/Radarr style). Serves original files, no transcoding. L
 read only, no authentication: bind it to your LAN address, never expose it to the internet.
 
 GET /movies             -> JSON list of movie folders
-GET /library            -> JSON [{folder, title, year, poster}], titles and posters from Jellyfin when
+GET /library            -> JSON [{folder, title, year, poster, added, released, rating}], titles and posters from Jellyfin when
                            CARTUCHO_JELLYFIN is set, otherwise from the folder names
 GET /p/<folder>.jpg     -> the movie's poster, scaled down for the TV
 GET /v/<folder>         -> the folder's largest video file (HTTP Range supported)
@@ -24,7 +24,7 @@ movies Jellyfin doesn't have yet; posters then come from TMDB's public image ser
 CARTUCHO_PREFETCH (seconds between library scans for embedded subtitles to extract ahead of time,
 default 600, 0 turns it off).
 """
-import json, mimetypes, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
+import gzip, json, mimetypes, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 ROOT = os.environ.get("CARTUCHO_MEDIA", "/media/movies")
@@ -66,32 +66,39 @@ def jellyfin_items():
         return {}
     if time.time() - _jf["at"] < 60:
         return _jf["items"]
-    items, meta = {}, os.path.join(JELLYFIN, "metadata")
-    def add(path, name, year, poster):
+    items, extra, meta = {}, {}, os.path.join(JELLYFIN, "metadata")
+    def add(path, name, year, poster, created=None, premiere=None, providers=None):
         if path and name:
             poster = (poster or "").replace("%MetadataPath%", meta)
-            items[os.path.basename(os.path.dirname(path))] = (name, year, poster if os.path.isfile(poster) else None)
+            folder = os.path.basename(os.path.dirname(path))
+            items[folder] = (name, year, poster if os.path.isfile(poster) else None)
+            imdb = re.search(r"Imdb=(tt\d+)", providers or "")
+            extra[folder] = {"added": (created or "")[:19] or None, "released": (premiere or "")[:10] or None,
+                             "imdb": imdb.group(1) if imdb else None}
     try:
         old = os.path.join(JELLYFIN, "data", "library.db")
         new = os.path.join(JELLYFIN, "data", "jellyfin.db")
         if os.path.exists(old):
             with sqlite3.connect(f"file:{old}?mode=ro", uri=True, timeout=5) as c:
-                for path, name, year, images in c.execute(
-                        "select Path, Name, ProductionYear, Images from TypedBaseItems "
-                        "where type = 'MediaBrowser.Controller.Entities.Movies.Movie'"):
+                for path, name, year, images, created, premiere, providers in c.execute(
+                        "select Path, Name, ProductionYear, Images, DateCreated, PremiereDate, ProviderIds "
+                        "from TypedBaseItems where type = 'MediaBrowser.Controller.Entities.Movies.Movie'"):
                     poster = next((f.split("*")[0] for f in (images or "").split("|")
                                    if f.count("*") >= 2 and f.split("*")[2] == "Primary"), None)
-                    add(path, name, year, poster)
+                    add(path, name, year, poster, created, premiere, providers)
         if not items and os.path.exists(new):
             with sqlite3.connect(f"file:{new}?mode=ro", uri=True, timeout=5) as c:
-                for path, name, year, poster in c.execute(
+                for path, name, year, poster, created, premiere, imdb in c.execute(
                         "select b.Path, b.Name, b.ProductionYear, "
-                        "(select i.Path from BaseItemImageInfos i where i.ItemId = b.Id and i.ImageType = 0 limit 1) "
+                        "(select i.Path from BaseItemImageInfos i where i.ItemId = b.Id and i.ImageType = 0 limit 1), "
+                        "b.DateCreated, b.PremiereDate, "
+                        "(select 'Imdb=' || p.ProviderValue from BaseItemProviders p "
+                        " where p.ItemId = b.Id and p.ProviderId = 'Imdb' limit 1) "
                         "from BaseItems b where b.Type = 'MediaBrowser.Controller.Entities.Movies.Movie'"):
-                    add(path, name, year, poster)
+                    add(path, name, year, poster, str(created or ""), str(premiere or ""), imdb)
     except Exception as e:
         sys.stderr.write(f"jellyfin metadata unavailable: {e}\n")
-    _jf.update(at=time.time(), items=items)
+    _jf.update(at=time.time(), items=items, extra=extra)
     return items
 
 
@@ -104,11 +111,12 @@ def radarr_items():
         return {}
     if time.time() - _rd["at"] < 60:
         return _rd["items"]
-    items, langs = {}, {}
+    items, langs, extra = {}, {}, {}
     try:
         with sqlite3.connect(f"file:{RADARR}?mode=ro", uri=True, timeout=5) as c:
-            for path, title, year, images, lang in c.execute(
-                    "select m.Path, mm.Title, mm.Year, mm.Images, mm.OriginalLanguage from Movies m "
+            for path, title, year, images, lang, added, cinemas, digital, ratings, imdb in c.execute(
+                    "select m.Path, mm.Title, mm.Year, mm.Images, mm.OriginalLanguage, m.Added, mm.InCinemas, "
+                    "mm.DigitalRelease, mm.Ratings, mm.ImdbId from Movies m "
                     "join MovieMetadata mm on m.MovieMetadataId = mm.Id"):
                 url = next((i.get("remoteUrl") for i in json.loads(images or "[]")
                             if i.get("coverType") == "poster"), None)
@@ -117,9 +125,13 @@ def radarr_items():
                 name = os.path.basename(path.rstrip("/"))
                 items[name] = (title, year, url)
                 langs[name] = RADARR_LANGS.get(lang, ())
+                rating = (json.loads(ratings or "{}").get("imdb") or {}).get("value")
+                extra[name] = {"added": (added or "").replace("T", " ")[:19] or None,
+                               "released": (cinemas or digital or "")[:10] or None,
+                               "imdb": imdb or None, "rating": rating or None}
     except Exception as e:
         sys.stderr.write(f"radarr metadata unavailable: {e}\n")
-    _rd.update(at=time.time(), items=items, langs=langs)
+    _rd.update(at=time.time(), items=items, langs=langs, extra=extra)
     return items
 
 
@@ -163,13 +175,64 @@ def movie_info(folder_name):
     return jf or (split_name(folder_name) + (None,))
 
 
+IMDB_URL = "https://datasets.imdbws.com/title.ratings.tsv.gz"
+_imdb = {"file": None, "mtime": 0, "ratings": {}, "busy": False}
+
+
+def imdb_ratings(ids):
+    """{tt id: rating} from IMDb's public ratings file (about 9 MB, refreshed once a day in the background).
+    Only the ids asked for are kept. CARTUCHO_IMDB=0 turns it off."""
+    if os.environ.get("CARTUCHO_IMDB", "1") == "0" or not ids:
+        return {}
+    path = os.path.join(CACHE, "imdb-title-ratings.tsv.gz")
+    if (not os.path.exists(path) or time.time() - os.path.getmtime(path) > 86400) and not _imdb["busy"]:
+        _imdb["busy"] = True
+        def fetch():
+            try:
+                os.makedirs(CACHE, exist_ok=True)
+                req = urllib.request.Request(IMDB_URL, headers={"User-Agent": "cartucho"})
+                with urllib.request.urlopen(req, timeout=120) as r, open(path + ".part", "wb") as fh:
+                    shutil.copyfileobj(r, fh)
+                os.replace(path + ".part", path)
+            except Exception as e:
+                sys.stderr.write(f"imdb ratings unavailable: {e}\n")
+            finally:
+                _imdb["busy"] = False
+        threading.Thread(target=fetch, daemon=True).start()
+    if not os.path.exists(path):
+        return {}
+    mtime = os.path.getmtime(path)
+    if _imdb["mtime"] != mtime or not set(ids) <= set(_imdb["ratings"]):
+        want, found = set(ids) | set(_imdb["ratings"]), {}
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                tid, _, rest = line.partition("\t")
+                if tid in want:
+                    found[tid] = float(rest.split("\t")[0])
+        found.update({i: None for i in want if i not in found})
+        _imdb.update(mtime=mtime, ratings=found)
+    return {i: _imdb["ratings"].get(i) for i in ids}
+
+
 def library():
+    """Movies with title, year, poster flag and what the app sorts by: added (when it entered the library),
+    released (release date) and rating (IMDb)."""
     out = []
+    jf_extra, rd_extra = {}, {}
     for d in sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d))):
-        if not video_file(os.path.join(ROOT, d)):
+        video = video_file(os.path.join(ROOT, d))
+        if not video:
             continue  # empty folder, e.g. a movie Radarr hasn't downloaded yet
         title, year, poster = movie_info(d)
-        out.append({"folder": d, "title": title, "year": year, "poster": bool(poster)})
+        jf_extra, rd_extra = _jf.get("extra", {}), _rd.get("extra", {})
+        j, r = jf_extra.get(d, {}), rd_extra.get(d, {})
+        added = j.get("added") or r.get("added") or time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(os.path.getmtime(video)))
+        released = j.get("released") or r.get("released") or (f"{year}-01-01" if year else None)
+        out.append({"folder": d, "title": title, "year": year, "poster": bool(poster), "added": added,
+                    "released": released, "imdb": j.get("imdb") or r.get("imdb"), "rating": r.get("rating")})
+    ratings = imdb_ratings([m["imdb"] for m in out if m["imdb"]])
+    for m in out:
+        m["rating"] = ratings.get(m.pop("imdb")) or m["rating"]
     out.sort(key=lambda m: re.sub(r"^(the|o|a|os|as)\s+", "", m["title"].lower()))
     return out
 

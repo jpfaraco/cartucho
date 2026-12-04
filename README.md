@@ -25,6 +25,8 @@ has that automation.
   seconds, Up and Down show the position, the yellow button switches the audio track, the blue button opens
   the subtitle list (any subtitle the server finds for the movie, or Off, remembered per movie), and Back closes the app. Clicking with the Magic Remote
   pointer pauses or plays.
+- The movie list can be sorted A to Z, by recently added, by release date or by IMDb rating (button at the
+  top right, remembered).
 - Has an optional small media server for folder-per-movie libraries. It serves the original
   files and finds the subtitle in your language: a separate `.srt` file, a subtitle track inside
   the video, or one you add yourself.
@@ -126,6 +128,8 @@ CARTUCHO_MEDIA=/media/movies CARTUCHO_BIND=192.168.1.10 CARTUCHO_LANGS=pt-br,pt,
 ```
 
 - `GET /movies` returns the list of folders.
+- `GET /library` returns the movies with title, year, when each was added, release date and IMDb rating. Dates
+  come from Jellyfin or Radarr, and ratings from IMDb's public ratings file (downloaded once a day, `CARTUCHO_IMDB=0` turns it off).
 - `GET /v/<folder>` returns the biggest video file in that folder.
 - `GET /s/<folder>.vtt` returns the subtitle in the first language from `CARTUCHO_LANGS` that it finds. It looks first in `CARTUCHO_EXTRA_SUBS/<folder>.srt`, then for a `.srt` file next to the video, then for a subtitle track inside the video.
 - `GET /subs/<folder>.json` lists every subtitle the movie has, your languages first, and `GET /s/<folder>.vtt?t=<id>` returns one of them.
